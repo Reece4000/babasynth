@@ -4,6 +4,8 @@ A gentle synthesiser for toddlers. Every note is in key, every key press grows
 something with a smiley face, and the whole thing stays pleasant for the grown-ups
 in the room even after an hour of enthusiastic mashing.
 
+![The Garden world: smiling flowers grow from the keys, with the on-screen controller below](docs/screenshot.png)
+
 ```sh
 npm install
 npm run dev      # http://localhost:5173
