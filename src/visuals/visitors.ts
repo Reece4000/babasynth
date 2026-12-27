@@ -31,7 +31,7 @@ class Crosser extends Visitor {
     this.kind = kind;
     this.dir = Math.random() < 0.5 ? 1 : -1;
     this.s = env.u * (kind === 'bird' ? 0.07 : kind === 'frog' ? 0.075 : 0.085);
-    this.y = kind === 'bird' ? rand(env.top + env.u * 0.15, env.h * 0.4) : env.floor - env.u * 0.02 - this.s;
+    this.y = kind === 'bird' ? rand(env.top + env.vis * 0.15, env.top + env.vis * 0.5) : env.floor - env.u * 0.02 - this.s;
     this.life = kind === 'frog' ? 3.2 : kind === 'bird' ? 3 : 3.6;
   }
 
@@ -103,7 +103,7 @@ class OwlPeek extends Visitor {
     const outP = easeInOut((this.age - 2.6) / 0.8);
     const slide = inP - outP;
     const x = this.side < 0 ? -s + slide * s * 1.9 : env.w + s - slide * s * 1.9;
-    const y = env.h * 0.42;
+    const y = env.top + env.vis * 0.4;
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(this.side * (0.25 - slide * 0.15) + Math.sin(this.age * 3) * 0.05);

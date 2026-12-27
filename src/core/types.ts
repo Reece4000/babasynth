@@ -13,4 +13,5 @@ export interface NoteEvent {
   source: NoteSource;
   raw?: number; // the MIDI key that played it, for lighting the on-screen keyboard
   scale?: number; // Size knob: bigger creatures for lower notes
+  again?: boolean; // a creature already in the scene was tapped: play it, don't make another
 }

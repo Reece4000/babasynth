@@ -61,6 +61,34 @@ export function WorldIcon({ id }: { id: WorldId | 'voice' }) {
           <ellipse cx={28} cy={22} rx={2.3} ry={1.3} fill="rgba(255,110,140,0.4)" />
         </svg>
       );
+    case 'jungle':
+      return (
+        <svg viewBox="0 0 40 40" aria-hidden>
+          <ellipse cx={8.5} cy={17} rx={7} ry={9} fill="#8E9DBF" />
+          <ellipse cx={31.5} cy={17} rx={7} ry={9} fill="#8E9DBF" />
+          <ellipse cx={8.5} cy={17.5} rx={4.4} ry={6.2} fill="#F7C3CF" />
+          <ellipse cx={31.5} cy={17.5} rx={4.4} ry={6.2} fill="#F7C3CF" />
+          <circle cx={20} cy={17} r={10.5} fill="#B4C1DC" />
+          <path d="M20 21 Q19.5 29 20.5 31.5 Q22 35.5 26.5 33.5" stroke="#A9B7D4" strokeWidth={5.4} fill="none" strokeLinecap="round" />
+          <Eyes x={20} y={15.5} gap={4.6} r={1.6} />
+          <ellipse cx={13} cy={19.8} rx={2} ry={1.2} fill="rgba(255,110,140,0.4)" />
+          <ellipse cx={27} cy={19.8} rx={2} ry={1.2} fill="rgba(255,110,140,0.4)" />
+        </svg>
+      );
+    case 'snow':
+      return (
+        <svg viewBox="0 0 40 40" aria-hidden>
+          <circle cx={20} cy={32} r={9.5} fill="#E3EDFB" stroke="#C3D3EE" strokeWidth={1} />
+          <circle cx={20} cy={18.5} r={9.5} fill="#F6FAFF" stroke="#C3D3EE" strokeWidth={1} />
+          <path d="M11.5 25.5 Q20 30 28.5 25.5 L28.5 28.4 Q20 33 11.5 28.4Z" fill="#FF6B6B" />
+          <rect x={11} y={9.4} width={18} height={2.8} rx={1.4} fill="#4A3B5C" />
+          <rect x={14.2} y={2} width={11.6} height={9} rx={1.6} fill="#4A3B5C" />
+          <rect x={14.2} y={6.8} width={11.6} height={2.4} fill="#5AA8E8" />
+          <Eyes x={20} y={16.8} gap={3.6} r={1.4} />
+          <path d="M20 18.4 L12.8 20.6 L20 21.2Z" fill="#FF9A3D" />
+          <Smile x={21.6} y={22.4} w={2} />
+        </svg>
+      );
     case 'night':
       return (
         <svg viewBox="0 0 40 40" aria-hidden>
@@ -103,6 +131,27 @@ export function KeyFace({ open }: { open: boolean }) {
       <ellipse cx={4.5} cy={11} rx={2.6} ry={1.4} fill="rgba(255,110,140,0.4)" />
       <ellipse cx={25.5} cy={11} rx={2.6} ry={1.4} fill="rgba(255,110,140,0.4)" />
       {open ? <ellipse cx={15} cy={13} rx={2.6} ry={3} fill={INK} /> : <path d="M12 11.5 Q15 14.5 18 11.5" stroke={INK} strokeWidth={1.5} fill="none" strokeLinecap="round" />}
+    </svg>
+  );
+}
+
+/** The three things a phone's deck can show. */
+export function DeckIcon({ id }: { id: 'pads' | 'knobs' | 'stick' }) {
+  if (id === 'pads') return <PadIcon i={4} />;
+  if (id === 'knobs')
+    return (
+      <svg viewBox="0 0 32 32" aria-hidden>
+        <path d="M8.2 23.8 A11 11 0 1 1 23.8 23.8" stroke="#FFD15C" strokeWidth={3.6} fill="none" strokeLinecap="round" />
+        <circle cx={16} cy={16} r={6.6} fill="#fff" />
+        <path d="M16 16 L19.4 11.4" stroke={INK} strokeWidth={2.4} strokeLinecap="round" />
+      </svg>
+    );
+  return (
+    <svg viewBox="0 0 32 32" aria-hidden>
+      <ellipse cx={16} cy={25} rx={11} ry={4.4} fill="rgba(255,255,255,0.35)" />
+      <path d="M16 24 L16 13" stroke="#fff" strokeWidth={3.4} strokeLinecap="round" />
+      <circle cx={16} cy={9.6} r={6.2} fill="#FF8A8A" />
+      <circle cx={14} cy={7.6} r={1.7} fill="rgba(255,255,255,0.75)" />
     </svg>
   );
 }

@@ -9,11 +9,19 @@ import { CREATURES, playCreature } from '../audio/creatures';
 import { INSTRUMENTS, type InstrumentId } from '../audio/instruments';
 import { KEY_BOTTOM, KEY_SPAN, degreeToMidi, degreeToX, foldIntoRange, ftom, keyToDegree, midiToDegree, mod } from '../audio/music';
 import type { Stage } from '../visuals/stage';
-import { NOTE_COLORS, WORLDS, type WorldId } from './worlds';
+import { NOTE_COLORS, WORLDS, leadNote, type WorldId } from './worlds';
 import type { NoteEvent, NoteSource } from './types';
 import { loadSettings, saveSettings, type Settings } from './settings';
 
 const SLEEP_AFTER_MS = 60_000;
+/** Hold a key this long and the note's creature starts to sing. */
+const HOLD_MS = 260;
+/** Playing this many notes, while it's lively, brings on something special. */
+const MAGIC_AFTER = 44;
+const MAGIC_FIRST = 24;
+const MAGIC_GAP_MS = 45_000;
+
+const KNOB_REST = [0.72, 0.5, 0.5, 0.5, 0, 0.5, 0, 0];
 
 export const KNOBS = ['Sparkle', 'Space', 'Echo', 'Size', 'Band', 'Speed', 'Sky', 'Twins'] as const;
 
@@ -48,6 +56,11 @@ export class Conductor {
   private timers: number[] = [];
   private micTimer: number | null = null;
   private micState = { voiced: 0, unvoiced: 0, deg: null as number | null, cand: null as number | null, stable: 0, lastAt: 0 };
+  private holds = new Map<string, { timer: number; id: number }>();
+  private notesSinceMagic = 0;
+  private lastMagic = -Infinity;
+  private heroBusyUntil = 0;
+  private askingMic = false;
   private joyX = 0; // pitch bend, -1..1
   private joyY = 0; // mod wheel (and CC2 on some MPKs), 0..1
   /** Knob positions, 0..1. Sparkle, space and echo are remembered settings. */
@@ -140,9 +153,13 @@ export class Conductor {
   }
 
   async recordVoice(): Promise<boolean> {
+    if (this.askingMic) return false;
     this.wake();
-    this.emit('recording', true);
+    this.askingMic = true;
     try {
+      // The browser may be asking for permission: only say "go" once the microphone is on.
+      await this.mic.start();
+      this.emit('recording', true);
       const sample = await this.mic.record(2.2);
       if (!sample) return false;
       this.engine.setSample(sample);
@@ -154,6 +171,7 @@ export class Conductor {
     } catch {
       return false;
     } finally {
+      this.askingMic = false;
       this.emit('recording', false);
     }
   }
@@ -170,9 +188,36 @@ export class Conductor {
   }
 
   /** A MIDI note number (hardware or the on-screen keyboard): one scale step per key. */
-  midiOn(key: string, note: number, vel: number, source: NoteSource = 'midi', degShift = 0) {
-    const x = Math.min(1, Math.max(0, (note - KEY_BOTTOM) / KEY_SPAN));
+  midiOn(key: string, note: number, vel: number, source: NoteSource = 'midi', degShift = 0, at?: number) {
+    const x = Math.min(1, Math.max(0, at ?? (note - KEY_BOTTOM) / KEY_SPAN));
     this.play(key, keyToDegree(note) + degShift, vel, source, undefined, x, 0, note);
+  }
+
+  /** A finger on the scene. True if it landed on something; if not, the caller plays a new note there. */
+  touch(key: string, x: number, y: number): boolean {
+    const hit = this.stage?.touch(x, y);
+    if (!hit) return false;
+    this.wake();
+    const w = WORLDS[this.worldId];
+    if (hit.kind === 'hero') {
+      this.heroSings(w.motif.map((deg, i) => ({ deg, len: (60 / this.atmos.tempo) * (i === w.motif.length - 1 ? 1.5 : 0.5), vel: 0.7 })));
+      this.atmos.bump(0.4);
+    } else if (hit.kind === 'creature') {
+      const n = hit.who.note;
+      this.sound(key, { ...n, key, velocity: 0.8, pos: { x, y }, again: true }, this.instrument);
+      if (hit.who.call) playCreature(this.engine.ctx, this.engine.creatureOut(0.55), hit.who.call, w.root, w.scale);
+    } else {
+      if (hit.call) playCreature(this.engine.ctx, this.engine.creatureOut(0.75), hit.call, w.root, w.scale);
+      const t = this.engine.now;
+      hit.tune?.forEach((d, i) => this.engine.playBackground(w.instrument, leadNote(w, d), 0.4, t + 0.02 + i * 0.09, 0.6, (x / window.innerWidth) * 2 - 1));
+      this.atmos.bump(0.5);
+    }
+    return true;
+  }
+
+  private inRange(id: InstrumentId, midi: number) {
+    const [lo, hi] = INSTRUMENTS[id].range;
+    return foldIntoRange(midi, lo, hi);
   }
 
   private get sizeShift() {
@@ -180,11 +225,37 @@ export class Conductor {
     return s < 0.3 ? -5 : s > 0.7 ? 5 : 0;
   }
 
+  /** Sound a note, tell the picture, and see whether the key stays down. */
+  private sound(key: string, ev: NoteEvent, inst: InstrumentId): boolean {
+    if (!this.engine.noteOn(key, inst, ev.midi, ev.velocity, { pan: ev.x * 1.6 - 0.8 })) return false;
+    this.letGo(key);
+    this.stage?.note(ev);
+    this.emit('note', ev);
+    if (ev.source === 'mic' || ev.source === 'answer' || this.useVoice) return true;
+    const timer = window.setTimeout(() => {
+      this.engine.sing(key, ev.midi);
+      this.stage?.hold(ev.id, true);
+    }, HOLD_MS);
+    this.holds.set(key, { timer, id: ev.id });
+    return true;
+  }
+
+  private letGo(key: string) {
+    const h = this.holds.get(key);
+    if (!h) return;
+    this.holds.delete(key);
+    clearTimeout(h.timer);
+    this.engine.hush(key);
+    this.stage?.hold(h.id, false);
+  }
+
   noteOff(key: string) {
     if (key === '*') {
+      for (const k of [...this.holds.keys()]) this.letGo(k);
       this.engine.allNotesOff();
       return;
     }
+    this.letGo(key);
     this.engine.noteOff(key);
     this.engine.noteOff(`${key}~2`);
     this.engine.noteOff(`${key}~4`);
@@ -194,14 +265,9 @@ export class Conductor {
   private play(key: string, baseDegree: number, vel: number, source: NoteSource, pos: { x: number; y: number } | undefined, x: number, twin = 0, raw?: number) {
     const w = WORLDS[this.worldId];
     const instId = this.instrument;
-    const range = INSTRUMENTS[w.instrument].range;
     const degree = baseDegree + (source === 'mic' ? 0 : this.sizeShift);
-    const written = degreeToMidi(w.root, w.scale, degree);
-    const midi = foldIntoRange(written, range[0], range[1]);
-    const voice = this.engine.noteOn(key, instId, midi, vel);
-    if (!voice) return;
-    this.atmos.bump(vel);
-    if (source !== 'mic') this.wake();
+    const written = degreeToMidi(w.root, w.scale, degree) + (w.shift ?? 0);
+    const midi = leadNote(w, degree);
     const ci = mod(degree, 5);
     const ev: NoteEvent = {
       id: this.nextId++,
@@ -217,9 +283,16 @@ export class Conductor {
       scale: 1.5 - this.knobs[3] * 0.8,
       raw: twin ? undefined : raw,
     };
-    this.stage?.note(ev);
-    this.emit('note', ev);
+    if (!twin) {
+      if (!this.sound(key, ev, instId)) return;
+    } else {
+      if (!this.engine.noteOn(key, instId, midi, vel, { pan: ev.x * 1.6 - 0.8 })) return;
+      this.stage?.note(ev);
+    }
+    this.atmos.bump(vel);
+    if (source !== 'mic') this.wake();
     if (twin) return;
+    this.maybeMagic();
     // Twins knob: harmony a third, then a sixth, above (still in the scale).
     if (source !== 'mic' && this.knobs[7] > 0.3) {
       this.play(`${key}~2`, baseDegree + 2, vel * 0.7, source, pos, x, 2);
@@ -240,6 +313,32 @@ export class Conductor {
     this.stage?.visitor(i);
     this.atmos.bump(vel * 0.6);
     this.wake();
+  }
+
+  // --- something special --------------------------------------------------
+
+  private maybeMagic() {
+    this.notesSinceMagic++;
+    const now = performance.now();
+    const first = this.lastMagic === -Infinity;
+    if (this.notesSinceMagic < (first ? MAGIC_FIRST : MAGIC_AFTER) || this.atmos.energy < 0.55 || now - this.lastMagic < MAGIC_GAP_MS) return;
+    this.magic();
+  }
+
+  /** The world's big moment: a cymbal swell, a run up the scale, and something wonderful goes by. */
+  magic() {
+    this.notesSinceMagic = 0;
+    this.lastMagic = performance.now();
+    const w = WORLDS[this.worldId];
+    const t = this.atmos.nextBeat(this.engine.now + 0.1);
+    this.atmos.celebrate();
+    this.engine.drum('swell', t, 0.09, this.engine.atmosBus);
+    for (let i = 0; i < 16; i++) {
+      const m = this.inRange('celesta', degreeToMidi(w.root, w.scale, i));
+      this.engine.playBackground(i % 2 ? 'musicbox' : 'celesta', m, 0.16 + i * 0.008, t + 0.3 + i * 0.075, 0.6, -0.8 + i * 0.105);
+    }
+    for (const d of [5, 7, 9, 10]) this.engine.playBackground(w.instrument, leadNote(w, d), 0.3, t + 1.5, 0.7, (d - 7.5) * 0.2);
+    window.setTimeout(() => this.stage?.magic(), Math.max(0, (t + 0.2 - this.engine.now) * 1000));
   }
 
   /**
@@ -267,7 +366,6 @@ export class Conductor {
     if (moments.length < 3 || now - this.lastAnswer < 9000 || Math.random() > 0.75) return;
     this.lastAnswer = now;
 
-    const w = WORLDS[this.worldId];
     const call = moments.slice(-6);
     const beat = 60 / this.atmos.tempo;
     const sixteenth = beat / 4;
@@ -290,7 +388,14 @@ export class Conductor {
     }
     notes[notes.length - 1].len = Math.max(beat * 1.5, 0.6);
 
-    // Sing it in the hero's octave, moving the whole phrase together so its shape survives.
+    this.heroSings(notes);
+  }
+
+  /** The world's hero sings some notes, starting on the next beat. */
+  private heroSings(notes: { deg: number; len: number; vel: number }[]) {
+    if (performance.now() < this.heroBusyUntil) return;
+    const w = WORLDS[this.worldId];
+    // In the hero's octave, moving the whole phrase together so its shape survives.
     const inst = INSTRUMENTS[w.answer];
     const [lo, hi] = inst.range;
     let midis = notes.map((n) => degreeToMidi(w.root, w.scale, n.deg) + w.answerOctave * 12);
@@ -301,11 +406,12 @@ export class Conductor {
     while (bottom + shift < lo && top + shift + 12 <= hi) shift += 12;
     midis = midis.map((m) => foldIntoRange(m + shift, lo, hi));
 
-    let when = this.atmos.nextBeat(this.engine.now + 0.25);
+    let when = this.atmos.nextBeat(this.engine.now + 0.06);
+    this.heroBusyUntil = performance.now() + (when - this.engine.now + notes.reduce((a, n) => a + n.len, 0)) * 1000;
     notes.forEach((n, i) => {
       const key = `answer${i}`;
       const midi = midis[i];
-      this.engine.noteOn(key, w.answer, midi, 0.42 + 0.2 * n.vel, { when, gain: 0.75 });
+      this.engine.noteOn(key, w.answer, midi, 0.42 + 0.2 * n.vel, { when, gain: 0.75, pan: 0.3 });
       const ci = mod(n.deg, 5);
       const ev: NoteEvent = { id: this.nextId++, key, degree: n.deg, midi, velocity: 0.5, colorIndex: ci, color: NOTE_COLORS[ci], x: degreeToX(n.deg), source: 'answer' };
       const startMs = (when - this.engine.now) * 1000;
@@ -356,6 +462,11 @@ export class Conductor {
     }
     this.pushFx();
     this.emit('knob', { i, v });
+  }
+
+  /** Put every knob back where it started. */
+  resetKnobs() {
+    KNOB_REST.forEach((v, i) => this.knob(i, v));
   }
 
   private syncTempo() {

@@ -402,7 +402,7 @@ export function cowHead(ctx: Ctx, s: number, p: Pose) {
   }
 }
 
-export function bird(ctx: Ctx, s: number, p: Pose, color = '#5AA9E6') {
+export function bird(ctx: Ctx, s: number, p: Pose, color = '#5AA9E6', belly = '#FFF2E2') {
   const flap = p.flap ?? 0;
   // tail
   ctx.fillStyle = shade(color, -0.15);
@@ -420,7 +420,7 @@ export function bird(ctx: Ctx, s: number, p: Pose, color = '#5AA9E6') {
   ellipse(ctx, 0, 0, s * 0.7, s * 0.52);
   ctx.fill();
   outline(ctx, s);
-  ctx.fillStyle = '#FFF2E2';
+  ctx.fillStyle = belly;
   ellipse(ctx, s * 0.15, s * 0.2, s * 0.38, s * 0.26);
   ctx.fill();
   // wing

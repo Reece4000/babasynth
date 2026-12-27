@@ -1,17 +1,21 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Conductor } from './core/conductor';
 import { NOTE_COLORS, WORLDS, type WorldId } from './core/worlds';
 import { Stage } from './visuals/stage';
 import { startMidi, type MidiStatus } from './input/midi';
 import { startKeyboard } from './input/keyboard';
+import { KnobRing } from './ui/KnobRing';
 import { MiniKeys } from './ui/MiniKeys';
+import { useMode } from './ui/layout';
 import { WorldTray } from './ui/WorldTray';
 import { ParentPanel } from './ui/ParentPanel';
 import { EarIcon, GearIcon } from './ui/Icons';
 
 const TITLE = 'babasynth';
 
-function StartScreen({ onStart }: { onStart(): void }) {
+type StartIn = (id?: WorldId, origin?: { x: number; y: number }) => void;
+
+function StartScreen({ onStart }: { onStart: StartIn }) {
   return (
     <div className="start">
       <div className="start-card">
@@ -22,8 +26,8 @@ function StartScreen({ onStart }: { onStart(): void }) {
             </span>
           ))}
         </h1>
-        <p className="tagline">A gentle synthesiser for little hands. Every note sounds lovely.</p>
-        <button className="play" onClick={onStart} aria-label="Start playing">
+        <p className="tagline">A musical toy for babies and toddlers. Every key plays a note that fits.</p>
+        <button className="play" onClick={() => onStart()} aria-label="Start playing">
           <svg viewBox="0 0 100 100" aria-hidden>
             <circle cx={50} cy={50} r={46} fill="url(#pg)" />
             <defs>
@@ -42,29 +46,34 @@ function StartScreen({ onStart }: { onStart(): void }) {
           </svg>
           <span>Play</span>
         </button>
-        <ul className="chips">
-          <li>Touch, keyboard or MIDI</li>
-          <li>Sings along with the mic</li>
-          <li>Five little worlds</li>
-        </ul>
-        <p className="tip">Tip: plug in a MIDI keyboard first. Pads bring animal friends, knobs shape the sound.</p>
+        <WorldTray world={null} onWorld={onStart} />
+        <p className="tip">You can play with the mouse, the computer keyboard or a MIDI keyboard.</p>
       </div>
     </div>
   );
 }
 
-/** Press and hold so small hands can't open the grown-up settings by accident. */
+/** Press and hold so small hands can't open the grown-up settings by accident. A quick tap says so. */
 function HoldButton({ onHold, children, label }: { onHold(): void; children: React.ReactNode; label: string }) {
   const [p, setP] = useState(0);
+  const [say, setSay] = useState(false);
   const raf = useRef(0);
+  const down = useRef(false);
+  useEffect(() => {
+    if (!say) return;
+    const t = setTimeout(() => setSay(false), 1800);
+    return () => clearTimeout(t);
+  }, [say]);
   const begin = (e: React.PointerEvent) => {
     e.preventDefault();
     const t0 = performance.now();
+    down.current = true;
     const step = () => {
       const v = Math.min(1, (performance.now() - t0) / 450);
       setP(v);
       if (v >= 1) {
         setP(0);
+        down.current = false;
         onHold();
         return;
       }
@@ -75,13 +84,16 @@ function HoldButton({ onHold, children, label }: { onHold(): void; children: Rea
   const end = () => {
     cancelAnimationFrame(raf.current);
     setP(0);
+    if (down.current) setSay(true);
+    down.current = false;
   };
   return (
-    <button className="hold" onPointerDown={begin} onPointerUp={end} onPointerLeave={end} onPointerCancel={end} aria-label={label} title="Hold for grown-ups">
+    <button className="hold" onPointerDown={begin} onPointerUp={end} onPointerLeave={end} onPointerCancel={end} aria-label={label}>
       <svg viewBox="0 0 44 44" className="hold-ring" aria-hidden>
         {p > 0 && <circle cx={22} cy={22} r={19} pathLength={1} strokeDasharray={`${p} 1`} />}
       </svg>
       {children}
+      {say && <span className="say">Press and hold</span>}
     </button>
   );
 }
@@ -94,6 +106,7 @@ export default function App() {
   const [conductor, setConductor] = useState<Conductor | null>(null);
   const [world, setWorld] = useState<WorldId>('garden');
   const [panel, setPanel] = useState(false);
+  const mode = useMode();
   // The panel is a history entry, so the phone's back gesture closes it instead of leaving.
   const openPanel = () => {
     history.pushState({ babaPanel: true }, '');
@@ -115,20 +128,17 @@ export default function App() {
   const [listening, setListening] = useState(false);
   const pointers = useRef(new Map<number, number>());
 
-  // The scene lives from the first frame, behind the start screen too.
-  useEffect(() => {
+  // The scene lives from the first frame, behind the start screen too. It has to
+  // exist before the controls are measured, or it never hears where they are.
+  useLayoutEffect(() => {
     const stage = new Stage(canvasRef.current!, 'garden');
     stageRef.current = stage;
-    return () => stage.destroy();
-  }, []);
-
-  useLayoutEffect(() => {
     const measure = () => {
       const top = topRef.current?.getBoundingClientRect();
       const keys = keysRef.current?.getBoundingClientRect();
       // Keep the scene's ground clear of the controller so nothing hides behind it.
-      const lift = Math.min(48, Math.max(18, window.innerHeight * 0.045));
-      if (top && keys) stageRef.current?.setLayout(keys.top - lift, top.bottom);
+      const lift = Math.min(26, Math.max(8, window.innerHeight * 0.02));
+      if (top && keys) stage.setLayout(keys.top - lift, top.bottom);
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -138,11 +148,23 @@ export default function App() {
     return () => {
       ro.disconnect();
       window.removeEventListener('resize', measure);
+      stage.destroy();
     };
   }, []);
 
-  const start = async () => {
-    const c = new Conductor(world);
+  useEffect(() => {
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', WORLDS[world].theme.sky);
+  }, [world]);
+
+  const starting = useRef(false);
+  const start: StartIn = async (id = world, origin) => {
+    if (starting.current) return;
+    starting.current = true;
+    const c = new Conductor(id);
+    if (id !== world) {
+      stageRef.current?.setWorld(id, origin);
+      setWorld(id);
+    }
     c.attachStage(stageRef.current);
     await c.start();
     if (import.meta.env.DEV) Object.assign(window, { __baba: c });
@@ -179,14 +201,10 @@ export default function App() {
     };
   }, [conductor]);
 
-  const chooseWorld = useCallback(
-    (id: WorldId, origin: { x: number; y: number }) => {
-      if (!conductor) return;
-      conductor.setWorld(id, origin);
-      setWorld(id);
-    },
-    [conductor],
-  );
+  const chooseWorld = (id: WorldId, origin: { x: number; y: number }) => {
+    conductor?.setWorld(id, origin);
+    setWorld(id);
+  };
 
   const voice = async () => {
     if (!conductor || recording) return;
@@ -197,7 +215,7 @@ export default function App() {
     await conductor.recordVoice();
   };
 
-  // Tapping or dragging across the scene plays too.
+  // Tapping something in the scene sets it off. Tapping or dragging anywhere else plays notes.
   const sceneDegree = (e: React.PointerEvent) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     return Math.max(0, Math.min(9, Math.floor(((e.clientX - r.left) / r.width) * 10)));
@@ -207,6 +225,7 @@ export default function App() {
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     const d = sceneDegree(e);
     pointers.current.set(e.pointerId, d);
+    if (conductor.touch(`scene${e.pointerId}`, e.clientX, e.clientY)) return;
     conductor.keyOn(`scene${e.pointerId}`, d, 0.75, 'touch', { x: e.clientX, y: e.clientY });
   };
   const sceneMove = (e: React.PointerEvent) => {
@@ -226,14 +245,14 @@ export default function App() {
   const theme = WORLDS[world].theme;
 
   return (
-    <div className={`app world-${world}`} style={{ '--accent': theme.accent, '--deep': theme.deep, '--soft': theme.soft } as React.CSSProperties}>
+    <div className={`app ${mode}`} style={{ '--accent': theme.accent, '--deep': theme.deep, '--soft': theme.soft } as React.CSSProperties}>
       <canvas ref={canvasRef} className="stage" onPointerDown={sceneDown} onPointerMove={sceneMove} onPointerUp={sceneUp} onPointerCancel={sceneUp} />
 
       <div className={`top${conductor ? '' : ' hidden'}`} ref={topRef}>
-        <WorldTray world={world} voiceOn={voiceOn} recording={recording} onWorld={chooseWorld} onVoice={voice} />
+        <WorldTray world={voiceOn ? null : world} onWorld={chooseWorld} />
         <div className="top-right">
           {listening && (
-            <span className="listening" title="Listening">
+            <span className="listening" role="img" aria-label="Listening">
               <EarIcon />
             </span>
           )}
@@ -244,7 +263,8 @@ export default function App() {
       </div>
 
       <div className={`mpk-wrap${conductor ? '' : ' hidden'}`} ref={keysRef}>
-        <MiniKeys conductor={conductor} />
+        <MiniKeys conductor={conductor} mode={mode} voiceOn={voiceOn} recording={recording} onVoice={voice} />
+        {conductor && !panel && <KnobRing conductor={conductor} />}
       </div>
 
       {recording && (

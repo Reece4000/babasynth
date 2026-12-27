@@ -1,7 +1,7 @@
 import type { NoteEvent } from '../core/types';
 import type { WorldId } from '../core/worlds';
 import type { Ctx } from './draw';
-import { FloatingNote, Ripple, Sparkles, WorldScene, type Entity, type Env, type Fx } from './scene';
+import { FloatingNote, Ripple, Sparkles, WorldScene, type Entity, type Env, type Fx, type Touched } from './scene';
 import { LIGHT } from '../core/device';
 import { NOTE_COLORS } from '../core/worlds';
 import { circle, sparkle as sparklePath } from './draw';
@@ -10,6 +10,8 @@ import { approach, easeInOut } from './util';
 import { Garden } from './worlds/garden';
 import { Ocean } from './worlds/ocean';
 import { Farm } from './worlds/farm';
+import { Jungle } from './worlds/jungle';
+import { Snow } from './worlds/snow';
 import { Night } from './worlds/night';
 import { Toybox } from './worlds/toybox';
 import { makeVisitor } from './visitors';
@@ -25,6 +27,10 @@ function createWorld(id: WorldId): WorldScene {
       return new Ocean();
     case 'farm':
       return new Farm();
+    case 'jungle':
+      return new Jungle();
+    case 'snow':
+      return new Snow();
     case 'night':
       return new Night();
     case 'toybox':
@@ -45,6 +51,7 @@ export class Stage {
   private raf = 0;
   private last = 0;
   private dpr = 1;
+  private before: { top: number } | null = null;
   private target = { energy: 0, sleep: 0, mic: 0, wobble: 0, lean: 0 };
   private glitter: { x: number; y: number; ph: number; r: number }[] = [];
   private bokeh: { x: number; y: number; r: number; v: number; c: string; ph: number }[] = [];
@@ -65,6 +72,7 @@ export class Stage {
       w: 1,
       h: 1,
       u: 1,
+      vis: 1,
       dpr: 1,
       floor: 1,
       top: 0,
@@ -97,6 +105,7 @@ export class Stage {
   /** Where the on-screen keys start, and where the top controls end, in CSS px. */
   setLayout(floor: number, top: number) {
     if (Math.abs(floor - this.env.floor) < 1 && Math.abs(top - this.env.top) < 1) return;
+    this.before = { top: this.env.top };
     this.env.floor = floor;
     this.env.top = top;
     this.resize();
@@ -110,13 +119,19 @@ export class Stage {
     this.canvas.width = Math.round(w * this.dpr);
     this.canvas.height = Math.round(h * this.dpr);
     const env = this.env;
+    const was = { w: env.w, top: env.top, vis: env.vis, u: env.u };
+    Object.assign(was, this.before);
+    this.before = null;
     env.dpr = this.dpr;
     env.w = w;
     env.h = h;
-    env.u = Math.min(w, h * 1.25);
-    if (env.floor <= 1 || env.floor > h) env.floor = h * 0.82;
-    this.world.resize(w, h, env);
-    this.prev?.resize(w, h, env);
+    if (env.floor <= 1 || env.floor > h) env.floor = h * 0.7;
+    env.vis = Math.max(80, env.floor - env.top);
+    env.u = Math.min(Math.sqrt(w * env.vis) * 1.25, env.vis * 1.9, w * 1.3);
+    for (const world of [this.world, this.prev]) {
+      world?.resize(w, h, env);
+      if (was.w > 1 && (was.w !== w || was.vis !== env.vis || was.top !== env.top)) world?.relayout(was, env);
+    }
     const rnd = seeded(31);
     this.glitter = Array.from({ length: 40 }, () => ({ x: rnd() * w, y: rnd() * h * 0.85, ph: rnd() * TAU, r: 3 + rnd() * 6 }));
     this.bokeh = Array.from({ length: 16 }, (_, i) => ({ x: rnd() * w, y: rnd() * h, r: env.u * (0.03 + rnd() * 0.07), v: 6 + rnd() * 14, c: NOTE_COLORS[i % 5], ph: rnd() * TAU }));
@@ -135,8 +150,22 @@ export class Stage {
     this.origin = origin ?? { x: this.env.w / 2, y: this.env.h / 2 };
   }
 
+  /** What's under a finger, if anything. Touching a creature sets it wobbling. */
+  touch(x: number, y: number): Touched | null {
+    return this.world.touch(x, y, this.env);
+  }
+
+  /** The key that made this note's creature is still down. */
+  hold(id: number, on: boolean) {
+    this.world.hold(id, on);
+  }
+
+  magic() {
+    this.world.magic(this.env);
+  }
+
   note(e: NoteEvent) {
-    const p = this.world.spawn(e, this.env);
+    const p = e.again && e.pos ? e.pos : this.world.spawn(e, this.env);
     const u = this.env.u;
     this.fx.push(new Ripple(p.x, p.y, e.color, u * 0.06));
     // Echo knob: the ripple repeats in time with the audio echo.
@@ -150,8 +179,8 @@ export class Stage {
   /** The hero sings a note back (call and response). */
   answer(e: NoteEvent) {
     this.env.hero = 1;
-    const p = this.world.heroPoint(this.env);
-    this.fx.push(new FloatingNote(p.x, p.y, e.color, this.env.u * 0.04));
+    const p = this.world.hero(this.env);
+    this.fx.push(new FloatingNote(p.mx, p.my, e.color, this.env.u * 0.045));
     this.env.sing[e.colorIndex] = Math.max(this.env.sing[e.colorIndex], 0.6);
   }
 

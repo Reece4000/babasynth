@@ -50,8 +50,9 @@ function ControlMap() {
     return (
       <li key={`${slot.group}${slot.i}`} className={active ? 'learning' : ''}>
         <span className="cm-name">{name}</span>
-        <span className="cm-binding" title={b?.kind === 'note' ? noteName(b.num) : undefined}>
+        <span className="cm-binding">
           {active ? (slot.group === 'knobs' ? 'Turn a knob…' : 'Hit a pad…') : describe(b)}
+          {!active && b?.kind === 'note' && ` (${noteName(b.num)})`}
         </span>
         <button type="button" className="cm-learn" aria-pressed={active} onClick={() => setLearning(active ? null : slot)}>
           {active ? 'Cancel' : 'Learn'}
@@ -83,6 +84,9 @@ export function ParentPanel({ conductor, midi, onClose }: Props) {
   const [micLevel, setMicLevel] = useState(0);
   const [fs, setFs] = useState(!!document.fullscreenElement);
   const panel = useRef<HTMLDivElement>(null);
+  // The panel opens under a finger that's still down on the settings button. Letting
+  // go can count as a click on whatever is there now, so wait for a fresh press.
+  const pressed = useRef(false);
 
   useEffect(() => conductor.on('settings', setS), [conductor]);
   useEffect(() => conductor.on('miclevel', setMicLevel), [conductor]);
@@ -104,7 +108,12 @@ export function ParentPanel({ conductor, midi, onClose }: Props) {
   const set = (p: Partial<Settings>) => conductor.update(p);
 
   return (
-    <div className="scrim" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div
+      className="scrim"
+      onPointerDownCapture={() => (pressed.current = true)}
+      onClickCapture={(e) => e.detail > 0 && !pressed.current && e.stopPropagation()}
+      onPointerDown={(e) => e.target === e.currentTarget && onClose()}
+    >
       <aside className="panel" ref={panel} role="dialog" aria-label="Grown-ups">
         <header className="panel-head">
           <div>
@@ -123,6 +132,9 @@ export function ParentPanel({ conductor, midi, onClose }: Props) {
           <Slider label="Sparkle" hint="Brightness" value={s.brightness} onChange={(v) => conductor.knob(0, v)} />
           <Slider label="Space" hint="Reverb" value={s.space} onChange={(v) => conductor.knob(1, v)} />
           <Slider label="Echo" value={s.echo} onChange={(v) => conductor.knob(2, v)} />
+          <button className="text-btn" onClick={() => conductor.resetKnobs()}>
+            Put every knob back
+          </button>
           <Toggle label="Band joins in" hint="A soft rhythm fades in while they play" value={s.groove} onChange={(v) => set({ groove: v })} />
           <Toggle label="Friends sing back" hint="After a little tune, the world answers" value={s.answer} onChange={(v) => set({ answer: v })} />
         </section>
@@ -135,7 +147,7 @@ export function ParentPanel({ conductor, midi, onClose }: Props) {
               <span style={{ width: `${Math.round(micLevel * 100)}%` }} />
             </div>
           )}
-          <p className="note">Tap the microphone bubble to record a word or a giggle; the keys then play it back in tune. Nothing is uploaded or saved.</p>
+          <p className="note">The microphone button next to the joystick records a word or a giggle, and the keys then play it back in tune. Nothing is uploaded or saved.</p>
           {conductor.mic.active && (
             <button className="text-btn" onClick={() => { conductor.update({ singAlong: false }); conductor.stopMic(); conductor.setUseVoice(false); }}>
               Turn microphone off
@@ -160,11 +172,13 @@ export function ParentPanel({ conductor, midi, onClose }: Props) {
           )}
           <dl className="map">
             <dt>Keys</dt>
-            <dd>One scale note per key: every key is different, none are wrong</dd>
+            <dd>Each key plays a different note of the scale. Hold one and its animal sings</dd>
+            <dt>The picture</dt>
+            <dd>Tap an animal, the sun, a cloud, a house. Tap an empty place for a new note</dd>
             <dt>Pads</dt>
-            <dd>Animal friends visit</dd>
+            <dd>An animal visits</dd>
             <dt>Knobs 1–8</dt>
-            <dd>Sparkle, space, echo, size, band, speed, sky, twins</dd>
+            <dd>Sparkle, space, echo, size, band, speed, sky, twins. Drag one, or tap it to step it</dd>
             <dt>Joystick</dt>
             <dd>Push any way to wiggle and whoosh</dd>
             <dt>Computer keys</dt>

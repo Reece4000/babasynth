@@ -1,17 +1,83 @@
 import { mtof, foldIntoRange } from './music';
+import { drum, plucked, struck, type Channels, type DrumId, type StruckSpec } from './render';
+import { LIGHT } from '../core/device';
 
-export type InstrumentId = 'kalimba' | 'vibes' | 'harp' | 'flute' | 'musicbox' | 'whistle' | 'voice';
+export type InstrumentId =
+  | 'kalimba' | 'vibes' | 'harp' | 'musicbox' | 'celesta' | 'marimba' | 'banjo' | 'balafon' | 'bell' // struck and plucked, rendered once
+  | 'upright' | 'round' // basses
+  | 'flute' | 'whistle' | 'horn' | 'fiddle' | 'sea' | 'chip' // blown, bowed and electric, played live
+  | 'voice'; // the child's own recording
 
 export interface VoiceSample {
   buffer: AudioBuffer;
   baseMidi: number;
 }
 
+/** Rendered notes and drums, made when first needed and kept. */
+export class Bank {
+  private notes = new Map<string, AudioBuffer>();
+  private drums = new Map<DrumId, AudioBuffer>();
+  private ctx: BaseAudioContext;
+  private queue: (() => void)[] = [];
+  private busy = false;
+
+  constructor(ctx: BaseAudioContext) {
+    this.ctx = ctx;
+  }
+
+  private toBuffer(ch: Channels): AudioBuffer {
+    const b = this.ctx.createBuffer(ch.length, ch[0].length, this.ctx.sampleRate);
+    ch.forEach((d, i) => b.copyToChannel(d, i));
+    return b;
+  }
+
+  /** Every other semitone is rendered; the ones between are a hair of speed away. */
+  note(id: InstrumentId, midi: number): { buf: AudioBuffer; rate: number } | null {
+    const make = RENDERERS[id];
+    if (!make) return null;
+    const m = Math.round(midi / 2) * 2;
+    const key = `${id}${m}`;
+    let buf = this.notes.get(key);
+    if (!buf) {
+      buf = this.toBuffer(make(this.ctx.sampleRate, m));
+      this.notes.set(key, buf);
+    }
+    return { buf, rate: Math.pow(2, (midi - m) / 12) };
+  }
+
+  drum(id: DrumId): AudioBuffer {
+    let b = this.drums.get(id);
+    if (!b) this.drums.set(id, (b = this.toBuffer(drum(this.ctx.sampleRate, id))));
+    return b;
+  }
+
+  /** Get a world's notes and drums ready in idle moments, so the first touch is instant. */
+  warm(notes: { id: InstrumentId; midis: number[] }[], drums: DrumId[]) {
+    this.queue = [...drums.map((d) => () => void this.drum(d)), ...notes.flatMap(({ id, midis }) => midis.map((m) => () => void this.note(id, m)))];
+    // Phones keep only the instruments in use: a world is several megabytes of sound.
+    if (LIGHT) {
+      const keep = notes.map((n) => n.id as string);
+      for (const k of this.notes.keys()) if (!keep.some((id) => k.startsWith(id))) this.notes.delete(k);
+    }
+    if (!this.busy) this.next();
+  }
+
+  private next = () => {
+    const job = this.queue.shift();
+    this.busy = !!job;
+    if (!job) return;
+    job();
+    if ('requestIdleCallback' in window) window.requestIdleCallback(this.next, { timeout: 120 });
+    else setTimeout(this.next, 16);
+  };
+}
+
 /** Shared resources every voice can draw on. */
 export interface Kit {
   noise: AudioBuffer;
-  vibrato: AudioNode; // a global LFO, in cents, driven by the joystick / wobble knob
-  pluckCache: Map<number, { buf: AudioBuffer; rate: number }>;
+  vibrato: AudioNode; // a global LFO, in cents, driven by the joystick
+  vibratoRate: AudioNode; // the same LFO as a fraction of playback speed: Safari's buffer players have no detune
+  bank: Bank;
   sample: VoiceSample | null;
 }
 
@@ -47,10 +113,9 @@ class Voice implements VoiceHandle {
   readonly vca: GainNode;
   end: number;
   private sources: AudioScheduledSourceNode[] = [];
-  // Parts that fall silent early (overtones, FM modulators) stop early: on a
-  // phone, a few hundred idle oscillators are the difference between clean and crackly.
+  // Parts that fall silent early (overtones, a breath) stop early.
   private until = new Map<AudioScheduledSourceNode, number>();
-  private vibTargets: AudioParam[] = [];
+  private vibTargets: [AudioNode, AudioParam][] = [];
   private ctx: BaseAudioContext;
   private kit: Kit;
   midi: number;
@@ -67,14 +132,16 @@ class Voice implements VoiceHandle {
     this.vca.connect(out);
   }
 
+  private wobble(from: AudioNode, p: AudioParam) {
+    from.connect(p);
+    this.vibTargets.push([from, p]);
+  }
+
   osc(type: OscillatorType, freq: number, vib = true): OscillatorNode {
     const o = this.ctx.createOscillator();
     o.type = type;
     o.frequency.value = freq;
-    if (vib) {
-      this.kit.vibrato.connect(o.detune);
-      this.vibTargets.push(o.detune);
-    }
+    if (vib) this.wobble(this.kit.vibrato, o.detune);
     this.sources.push(o);
     return o;
   }
@@ -84,10 +151,7 @@ class Voice implements VoiceHandle {
     s.buffer = buf;
     s.playbackRate.value = rate;
     s.loop = loop;
-    if (vib) {
-      this.kit.vibrato.connect(s.detune);
-      this.vibTargets.push(s.detune);
-    }
+    if (vib) this.wobble(this.kit.vibratoRate, s.playbackRate);
     this.sources.push(s);
     return s;
   }
@@ -140,9 +204,9 @@ class Voice implements VoiceHandle {
   }
 
   private cleanup() {
-    for (const p of this.vibTargets) {
+    for (const [from, p] of this.vibTargets) {
       try {
-        this.kit.vibrato.disconnect(p);
+        from.disconnect(p);
       } catch {
         /* already gone */
       }
@@ -171,117 +235,213 @@ class Voice implements VoiceHandle {
   }
 }
 
-function percEnv(p: AudioParam, t: number, peak: number, attack: number, decay: number) {
-  p.setValueAtTime(0, t);
-  p.linearRampToValueAtTime(peak, t + attack);
-  p.setTargetAtTime(0, t + attack, decay / 6.9);
+// --- rendered instruments ---------------------------------------------------
+
+type Renderer = (sr: number, midi: number) => Channels;
+
+const STEREO = !LIGHT;
+const bar = (spec: (m: number) => StruckSpec): Renderer => (sr, m) => struck(sr, mtof(m), spec(m), STEREO, m);
+
+const RENDERERS: Partial<Record<InstrumentId, Renderer>> = {
+  // Steel tines on a wooden box: a round note, a bright "tink" that vanishes, a thumb on the wood.
+  kalimba: bar((m) => {
+    const D = clamp(3.1 - (m - 60) * 0.05, 1, 3.6);
+    return {
+      dur: D,
+      partials: [
+        { r: 1, a: 1, d: D, beat: 0.5 },
+        { r: 2, a: 0.13, d: D * 0.4, beat: 0.9 },
+        { r: 3, a: 0.04, d: D * 0.25 },
+        { r: 5.42, a: 0.13, d: 0.24, beat: 2 },
+        { r: 8.9, a: 0.05, d: 0.1 },
+      ],
+      knocks: [
+        { f: 280, q: 2, a: 0.5, d: 0.07 },
+        { f: 2300, q: 1.2, a: 0.16, d: 0.014 },
+      ],
+    };
+  }),
+  // Aluminium bars tuned 1:4:10 under soft mallets, with the motor turning.
+  vibes: bar((m) => {
+    const D = clamp(5 - (m - 60) * 0.075, 1.8, 5);
+    return {
+      dur: D,
+      attack: 0.002,
+      trem: { rate: 4.7, depth: 0.34 },
+      partials: [
+        { r: 1, a: 1, d: D, beat: 0.35 },
+        { r: 4, a: 0.2, d: D * 0.3, beat: 0.8 },
+        { r: 10, a: 0.045, d: D * 0.07 },
+      ],
+      knocks: [{ f: 520, q: 1, a: 0.16, d: 0.022 }],
+    };
+  }),
+  // Rosewood: tuned 1:4:9.2, short, with the tube underneath blooming a moment later.
+  marimba: bar((m) => {
+    const D = clamp(1.55 - (m - 60) * 0.02, 0.55, 2.1);
+    return {
+      dur: D * 1.1,
+      partials: [
+        { r: 1, a: 1, d: D, beat: 0.6 },
+        { r: 1.003, a: 0.35, d: D * 1.05 },
+        { r: 4, a: 0.26, d: D * 0.28, beat: 1.4 },
+        { r: 9.2, a: 0.08, d: D * 0.1 },
+      ],
+      knocks: [
+        { f: 640, q: 1.1, a: 0.65, d: 0.026 },
+        { f: 2100, q: 1, a: 0.12, d: 0.008 },
+      ],
+    };
+  }),
+  // A plucked steel comb in a little wooden box.
+  musicbox: bar((m) => {
+    const D = clamp(3.3 - (m - 70) * 0.05, 1.1, 3.4);
+    return {
+      dur: D,
+      partials: [
+        { r: 1, a: 1, d: D, beat: 0.45 },
+        { r: 2, a: 0.26, d: D * 0.5, beat: 1.1 },
+        { r: 3.01, a: 0.11, d: D * 0.3, beat: 0.7 },
+        { r: 5.43, a: 0.07, d: D * 0.14 },
+        { r: 8.2, a: 0.03, d: D * 0.06 },
+      ],
+      knocks: [
+        { f: 4300, q: 0.9, a: 0.3, d: 0.007 },
+        { f: 620, q: 1.4, a: 0.14, d: 0.03 },
+      ],
+    };
+  }),
+  // Frosted glass: a celesta with a long, airy halo.
+  celesta: bar((m) => {
+    const D = clamp(4 - (m - 66) * 0.065, 1.2, 4.2);
+    return {
+      dur: D,
+      attack: 0.0016,
+      partials: [
+        { r: 1, a: 1, d: D, beat: 0.4 },
+        { r: 2, a: 0.24, d: D * 0.6, beat: 0.9 },
+        { r: 2.76, a: 0.05, d: D * 0.2 },
+        { r: 4, a: 0.13, d: D * 0.32, beat: 1.6 },
+        { r: 5.4, a: 0.05, d: D * 0.15 },
+        { r: 8.02, a: 0.03, d: D * 0.1, beat: 2.4 },
+      ],
+      knocks: [{ f: 5200, q: 1, a: 0.12, d: 0.009 }],
+    };
+  }),
+  // Nylon strings on a small wooden body, somewhere between a harp and a ukulele.
+  harp: (sr, m) =>
+    plucked(
+      sr,
+      mtof(m),
+      {
+        dur: clamp(2.9 - (m - 60) * 0.03, 1.3, 3),
+        t60: clamp(3.4 - (m - 60) * 0.045, 1, 3.8),
+        bright: clamp(0.52 + (m - 60) * 0.006, 0.4, 0.8),
+        pick: 0.28,
+        body: [
+          [128, 1.6, 3],
+          [265, 1.4, 4],
+          [560, 1.2, 2.5],
+        ],
+      },
+      STEREO,
+      m,
+    ),
+  // Steel strings over a drum skin: all twang, and gone almost at once.
+  banjo: (sr, m) =>
+    plucked(
+      sr,
+      mtof(m),
+      {
+        dur: clamp(1.5 - (m - 60) * 0.015, 0.8, 1.7),
+        t60: clamp(1.7 - (m - 60) * 0.025, 0.6, 2.1),
+        bright: 0.95,
+        pick: 0.09,
+        body: [
+          [310, 1.6, 4],
+          [760, 1.8, 7],
+          [1700, 1.4, 5],
+          [3300, 1.2, 4],
+        ],
+        knock: { f: 420, q: 1.6, a: 0.5, d: 0.045 },
+      },
+      STEREO,
+      m,
+    ),
+  // A West African balafon: a dry wooden bar over a gourd with a buzzing paper membrane.
+  balafon: bar((m) => {
+    const D = clamp(0.95 - (m - 50) * 0.012, 0.4, 1.1);
+    return {
+      dur: D * 1.1,
+      partials: [
+        { r: 1, a: 1, d: D, beat: 0.8 },
+        { r: 3.02, a: 0.22, d: D * 0.35, beat: 1.8 },
+        { r: 6.3, a: 0.12, d: D * 0.14 },
+      ],
+      buzz: { f: 900, a: 0.8 },
+      knocks: [
+        { f: 420, q: 1.4, a: 0.9, d: 0.035 },
+        { f: 1500, q: 1.2, a: 0.4, d: 0.012 },
+      ],
+    };
+  }),
+  // A small cast bell: the upper tones nearly as strong as the note, all shimmering against each other.
+  bell: bar((m) => {
+    const D = clamp(4.8 - (m - 72) * 0.07, 1.6, 4.8);
+    return {
+      dur: D,
+      partials: [
+        { r: 1, a: 1, d: D, beat: 0.9 },
+        { r: 2, a: 0.42, d: D * 0.7, beat: 1.7 },
+        { r: 3, a: 0.5, d: D * 0.55, beat: 2.3 },
+        { r: 4.17, a: 0.26, d: D * 0.3, beat: 3 },
+        { r: 5.43, a: 0.26, d: D * 0.22, beat: 4 },
+        { r: 6.79, a: 0.16, d: D * 0.15 },
+        { r: 8.21, a: 0.1, d: D * 0.1 },
+      ],
+      knocks: [{ f: 6500, q: 0.9, a: 0.3, d: 0.03 }],
+    };
+  }),
+  // A double bass, plucked. Strong second and third harmonics, so a phone speaker still carries the tune.
+  upright: bar((m) => ({
+    dur: 1.7,
+    partials: [1, 0.62, 0.34, 0.16, 0.09, 0.05].map((a, i) => ({ r: i + 1, a, d: 1.9 / Math.pow(i + 1, 0.75), beat: 0.2 * i })),
+    knocks: [
+      { f: 180, q: 1, a: 0.35, d: 0.05 },
+      { f: 1100, q: 1, a: 0.1 + (m > 45 ? 0.02 : 0), d: 0.012 },
+    ],
+  })),
+  round: bar(() => ({
+    dur: 2.4,
+    attack: 0.018,
+    partials: [
+      { r: 1, a: 1, d: 2.6 },
+      { r: 2, a: 0.34, d: 1.7, beat: 0.25 },
+      { r: 3, a: 0.1, d: 1, beat: 0.4 },
+    ],
+    knocks: [],
+  })),
+};
+
+/** Play a rendered note: one buffer, one filter that opens with a harder touch. */
+function rendered(id: InstrumentId, range: [number, number], gain: number, tone: [number, number]): InstrumentDef {
+  return {
+    id,
+    range,
+    sustain: false,
+    gain,
+    play(ctx, out, midi, amp, vel, t, kit) {
+      const { buf, rate } = kit.bank.note(id, midi)!;
+      const v = new Voice(ctx, out, kit, midi, t, buf.duration / rate);
+      const lp = v.filter('lowpass', tone[0] + vel * tone[1], 0.4);
+      v.buffer(buf, rate).connect(lp).connect(v.vca);
+      v.vca.gain.setValueAtTime(amp, t);
+      return v.begin();
+    },
+  };
 }
 
-// ---------------------------------------------------------------------------
-
-const kalimba: InstrumentDef = {
-  id: 'kalimba',
-  range: [36, 99],
-  sustain: false,
-  gain: 0.62,
-  play(ctx, out, midi, amp, vel, t, kit) {
-    const f = mtof(midi);
-    const D = clamp(3.4 - (midi - 60) * 0.06, 1.3, 3.8);
-    const v = new Voice(ctx, out, kit, midi, t, D);
-    const lp = v.filter('lowpass', 1500 + vel * 5000, 0.4);
-    lp.connect(v.vca);
-
-    // FM body: a sine whose brightness falls away almost instantly.
-    const car = v.osc('sine', f);
-    const mod = v.osc('sine', f, false);
-    const idx = v.gain(0);
-    idx.gain.setValueAtTime(f * (0.7 + vel * 1.5), t);
-    idx.gain.setTargetAtTime(0, t, 0.045);
-    mod.connect(idx).connect(car.frequency);
-    v.stopBy(mod, t + 0.45);
-    car.connect(lp);
-
-    v.partial(f * 2, 0.12, D * 0.35, lp);
-    v.partial(f * 5.95, 0.07 * vel, 0.18, lp, 0.001);
-
-    percEnv(v.vca.gain, t, amp, 0.003, D);
-    return v.begin();
-  },
-};
-
-const vibes: InstrumentDef = {
-  id: 'vibes',
-  range: [36, 99],
-  sustain: false,
-  gain: 0.5,
-  play(ctx, out, midi, amp, vel, t, kit) {
-    const f = mtof(midi);
-    const D = clamp(5 - (midi - 60) * 0.08, 2, 5.5);
-    const v = new Voice(ctx, out, kit, midi, t, D);
-    const lp = v.filter('lowpass', 3000 + vel * 3000, 0.5);
-    const trem = v.gain(0.8);
-    const lfo = v.osc('sine', 4.6, false);
-    const depth = v.gain(0.2);
-    lfo.connect(depth).connect(trem.gain);
-    trem.connect(lp).connect(v.vca);
-
-    v.partial(f, 1, D, trem, 0.004);
-    v.partial(f * 4, 0.16, D * 0.3, trem, 0.002);
-    v.partial(f * 10, 0.035 * vel, D * 0.06, trem, 0.001);
-
-    percEnv(v.vca.gain, t, amp, 0.004, D);
-    return v.begin();
-  },
-};
-
-function pluckBuffer(ctx: BaseAudioContext, midi: number, kit: Kit) {
-  const hit = kit.pluckCache.get(midi);
-  if (hit) return hit;
-  const sr = ctx.sampleRate;
-  const f = mtof(midi);
-  const N = Math.max(2, Math.round(sr / f - 0.5));
-  const rate = (f * (N + 0.5)) / sr; // correct the integer delay line's tuning
-  const len = Math.floor(sr * 3);
-  const buf = ctx.createBuffer(1, len, sr);
-  const d = buf.getChannelData(0);
-  let last = 0;
-  for (let i = 0; i < N; i++) {
-    last = last * 0.55 + (Math.random() * 2 - 1) * 0.45; // softened burst = nylon-ish
-    d[i] = last;
-  }
-  const loss = 0.9965;
-  for (let i = N; i < len; i++) {
-    const a = d[i - N];
-    const b = i - N - 1 >= 0 ? d[i - N - 1] : 0;
-    d[i] = loss * 0.5 * (a + b);
-  }
-  let peak = 0;
-  for (let i = 0; i < len; i++) peak = Math.max(peak, Math.abs(d[i]));
-  if (peak > 0) for (let i = 0; i < len; i++) d[i] *= 0.9 / peak;
-  const res = { buf, rate };
-  kit.pluckCache.set(midi, res);
-  return res;
-}
-
-const harp: InstrumentDef = {
-  id: 'harp',
-  range: [36, 99],
-  sustain: false,
-  gain: 0.7,
-  play(ctx, out, midi, amp, vel, t, kit) {
-    const { buf, rate } = pluckBuffer(ctx, midi, kit);
-    const D = 2.9;
-    const v = new Voice(ctx, out, kit, midi, t, D);
-    const src = v.buffer(buf, rate);
-    const lp = v.filter('lowpass', 1600 + vel * 4200, 0.5);
-    const body = v.filter('peaking', 240, 1, 3);
-    src.connect(body).connect(lp).connect(v.vca);
-    v.vca.gain.setValueAtTime(0, t);
-    v.vca.gain.linearRampToValueAtTime(amp, t + 0.002);
-    v.vca.gain.setTargetAtTime(0, t + 1.6, 0.24);
-    return v.begin();
-  },
-};
+// --- live instruments -------------------------------------------------------
 
 const flute: InstrumentDef = {
   id: 'flute',
@@ -290,47 +450,54 @@ const flute: InstrumentDef = {
   gain: 0.42,
   play(ctx, out, midi, amp, vel, t, kit) {
     const f = mtof(midi);
-    const v = new Voice(ctx, out, kit, midi, t, 4.4);
-    const lp = v.filter('lowpass', 2200 + vel * 1600, 0.4);
+    const v = new Voice(ctx, out, kit, midi, t, 5.4);
+    const lp = v.filter('lowpass', 2000 + vel * 2000, 0.4);
     lp.connect(v.vca);
 
     const o1 = v.osc('sine', f);
     const o2 = v.osc('triangle', f);
-    const g2 = v.gain(0.16);
+    const g2 = v.gain(0.2);
     const o3 = v.osc('sine', f * 2);
-    const g3 = v.gain(0.06);
+    const g3 = v.gain(0);
+    // Overblown for an instant, like a real mouthpiece, then round.
+    g3.gain.setValueAtTime(0.26, t);
+    g3.gain.setTargetAtTime(0.07, t + 0.02, 0.06);
     o1.connect(lp);
     o2.connect(g2).connect(lp);
     o3.connect(g3).connect(lp);
+    for (const o of [o1, o2]) {
+      o.frequency.setValueAtTime(f * 0.985, t);
+      o.frequency.exponentialRampToValueAtTime(f, t + 0.07);
+    }
 
-    // Vibrato that blooms after the attack, like a singer.
+    // Vibrato that blooms after the attack, like a singer, taking the loudness with it.
     const lfo = v.osc('sine', 5.1, false);
     const vd = v.gain(0);
-    vd.gain.setValueAtTime(0, t);
-    vd.gain.linearRampToValueAtTime(f * 0.0065, t + 0.7);
+    vd.gain.setValueAtTime(0, t + 0.15);
+    vd.gain.linearRampToValueAtTime(11, t + 0.9);
     lfo.connect(vd);
-    vd.connect(o1.frequency);
-    vd.connect(o2.frequency);
+    vd.connect(o1.detune);
+    vd.connect(o2.detune);
 
     // Breath.
     const br = v.buffer(kit.noise, 1, true, false);
-    const bp = v.filter('bandpass', f * 1.6, 1.4);
+    const bp = v.filter('bandpass', Math.min(6000, f * 2), 1.8);
     const bg = v.gain(0);
     bg.gain.setValueAtTime(0, t);
-    bg.gain.linearRampToValueAtTime(0.5, t + 0.02);
-    bg.gain.setTargetAtTime(0.07, t + 0.03, 0.08);
+    bg.gain.linearRampToValueAtTime(0.6, t + 0.025);
+    bg.gain.setTargetAtTime(0.09, t + 0.035, 0.07);
     br.connect(bp).connect(bg).connect(lp);
 
     const g = v.vca.gain;
     g.setValueAtTime(0, t);
-    g.linearRampToValueAtTime(amp, t + 0.05);
+    g.linearRampToValueAtTime(amp, t + 0.045);
     g.setTargetAtTime(amp * 0.78, t + 0.06, 0.25);
-    g.setTargetAtTime(0, t + 3.2, 0.2); // never drone, even if a key is sat on
+    g.setTargetAtTime(0, t + 4, 0.25); // never drone, even if a key is sat on
 
     v.release = (tr: number) => {
       holdParam(g, tr);
-      g.setTargetAtTime(0, tr, 0.12);
-      v.reschedule(tr + 0.9);
+      g.setTargetAtTime(0, tr, 0.14);
+      v.reschedule(tr + 1);
     };
     return v.begin();
   },
@@ -343,46 +510,183 @@ const whistle: InstrumentDef = {
   gain: 0.3,
   play(ctx, out, midi, amp, _vel, t, kit) {
     const f = mtof(midi);
-    const v = new Voice(ctx, out, kit, midi, t, 0.9);
+    const v = new Voice(ctx, out, kit, midi, t, 1);
     const o = v.osc('sine', f);
     o.frequency.setValueAtTime(f * 0.9, t);
     o.frequency.exponentialRampToValueAtTime(f, t + 0.045);
+    const lfo = v.osc('sine', 6, false);
+    const vd = v.gain(0);
+    vd.gain.setValueAtTime(0, t + 0.08);
+    vd.gain.linearRampToValueAtTime(16, t + 0.25);
+    lfo.connect(vd).connect(o.detune);
     o.connect(v.vca);
     v.partial(f * 2, 0.05, 0.3, v.vca);
+    const br = v.buffer(kit.noise, 1, true, false);
+    const bp = v.filter('bandpass', Math.min(9000, f * 1.5), 3);
+    const bg = v.gain(0.12);
+    br.connect(bp).connect(bg).connect(v.vca);
     const g = v.vca.gain;
     g.setValueAtTime(0, t);
     g.linearRampToValueAtTime(amp, t + 0.018);
     g.setTargetAtTime(amp * 0.6, t + 0.03, 0.08);
-    g.setTargetAtTime(0, t + 0.22, 0.08);
+    g.setTargetAtTime(0, t + 0.26, 0.09);
     return v.begin();
   },
 };
 
-const musicbox: InstrumentDef = {
-  id: 'musicbox',
-  range: [36, 101],
+/** A soft, rounded horn: what an elephant would play. */
+const horn: InstrumentDef = {
+  id: 'horn',
+  range: [45, 74],
   sustain: false,
-  gain: 0.5,
+  gain: 0.4,
   play(ctx, out, midi, amp, vel, t, kit) {
     const f = mtof(midi);
-    const D = clamp(3.2 - (midi - 70) * 0.06, 1.2, 3.4);
-    const v = new Voice(ctx, out, kit, midi, t, D);
-    const lp = v.filter('lowpass', 5000 + vel * 3000, 0.4);
+    const v = new Voice(ctx, out, kit, midi, t, 1.4);
+    const lp = v.filter('lowpass', f * 1.5, 1.2);
+    lp.frequency.setValueAtTime(f * 1.2, t);
+    lp.frequency.linearRampToValueAtTime(Math.min(3200, f * (3.5 + vel * 3)), t + 0.09);
+    lp.frequency.setTargetAtTime(f * 2.2, t + 0.12, 0.18);
+    for (const cents of [-5, 5]) {
+      const o = v.osc('sawtooth', f);
+      o.frequency.setValueAtTime(f * 0.94, t);
+      o.frequency.exponentialRampToValueAtTime(f, t + 0.06);
+      o.detune.value = cents;
+      o.connect(v.gain(0.4)).connect(lp);
+    }
     lp.connect(v.vca);
-    v.partial(f, 1, D, lp, 0.001);
-    v.partial(f * 2, 0.2, D * 0.45, lp, 0.001);
-    v.partial(f * 3.01, 0.08, D * 0.25, lp, 0.001);
-    v.partial(f * 5.43, 0.04 * vel, D * 0.1, lp, 0.001);
-    // A tiny mechanical tick.
-    const click = v.buffer(kit.noise, 1, false, false);
-    const hp = v.filter('highpass', 3500, 0.7);
-    const cg = v.gain(0);
-    percEnv(cg.gain, t, 0.12, 0.001, 0.012);
-    click.connect(hp).connect(cg).connect(v.vca);
-    percEnv(v.vca.gain, t, amp, 0.001, D);
+    const g = v.vca.gain;
+    g.setValueAtTime(0, t);
+    g.linearRampToValueAtTime(amp, t + 0.05);
+    g.setTargetAtTime(amp * 0.7, t + 0.08, 0.1);
+    g.setTargetAtTime(0, t + 0.36, 0.12);
     return v.begin();
   },
 };
+
+/** A country fiddle: a bowed string in a small wooden box. */
+const fiddle: InstrumentDef = {
+  id: 'fiddle',
+  range: [55, 93],
+  sustain: true,
+  gain: 0.2,
+  play(ctx, out, midi, amp, vel, t, kit) {
+    const f = mtof(midi);
+    const v = new Voice(ctx, out, kit, midi, t, 5.4);
+    const lp = v.filter('lowpass', 3200 + vel * 2600, 0.5);
+    const body = v.filter('peaking', 480, 1.6, 5);
+    const nose = v.filter('peaking', 1250, 1.4, 5);
+    body.connect(nose).connect(lp).connect(v.vca);
+    const o = v.osc('sawtooth', f);
+    o.frequency.setValueAtTime(f * 0.97, t);
+    o.frequency.exponentialRampToValueAtTime(f, t + 0.05);
+    o.connect(body);
+    const lfo = v.osc('sine', 6.1, false);
+    const vd = v.gain(0);
+    vd.gain.setValueAtTime(0, t + 0.12);
+    vd.gain.linearRampToValueAtTime(15, t + 0.4);
+    lfo.connect(vd).connect(o.detune);
+    // The bow biting the string.
+    const br = v.buffer(kit.noise, 1, true, false);
+    const bp = v.filter('bandpass', 2600, 1);
+    const bg = v.gain(0.5);
+    bg.gain.setTargetAtTime(0.05, t + 0.02, 0.04);
+    br.connect(bp).connect(bg).connect(lp);
+    const g = v.vca.gain;
+    g.setValueAtTime(0, t);
+    g.linearRampToValueAtTime(amp, t + 0.05);
+    g.setTargetAtTime(amp * 0.8, t + 0.08, 0.2);
+    g.setTargetAtTime(0, t + 4, 0.25);
+    v.release = (tr: number) => {
+      holdParam(g, tr);
+      g.setTargetAtTime(0, tr, 0.09);
+      v.reschedule(tr + 0.7);
+    };
+    return v.begin();
+  },
+};
+
+/** Underwater: each note bloops up to pitch, opens like a wave breaking, then ripples as it sinks away. */
+const sea: InstrumentDef = {
+  id: 'sea',
+  range: [38, 93],
+  sustain: true,
+  gain: 0.51,
+  play(ctx, out, midi, amp, vel, t, kit) {
+    const f = mtof(midi);
+    const v = new Voice(ctx, out, kit, midi, t, 7);
+    const lp = v.filter('lowpass', f, 9);
+    lp.frequency.setValueAtTime(f, t);
+    lp.frequency.exponentialRampToValueAtTime(Math.min(5200, f * (5 + vel * 3)), t + 0.14);
+    lp.frequency.setTargetAtTime(Math.min(2800, f * 3), t + 0.15, 0.4);
+    lp.connect(v.vca);
+    const ripple = v.osc('sine', 3.1, false);
+    const depth = v.gain(0);
+    depth.gain.setValueAtTime(0, t + 0.1);
+    depth.gain.linearRampToValueAtTime(800, t + 0.7);
+    ripple.connect(depth).connect(lp.detune);
+    for (const [type, cents, level] of [['sawtooth', -11, 0.42], ['sawtooth', 10, 0.42], ['sawtooth', 1200, 0.16]] as const) {
+      const o = v.osc(type, f);
+      o.detune.value = cents;
+      o.frequency.setValueAtTime(f * 0.62, t);
+      o.frequency.exponentialRampToValueAtTime(f, t + 0.075);
+      o.connect(v.gain(level)).connect(lp);
+    }
+    const g = v.vca.gain;
+    g.setValueAtTime(0, t);
+    g.linearRampToValueAtTime(amp, t + 0.02);
+    g.setTargetAtTime(amp * 0.7, t + 0.08, 0.4);
+    g.setTargetAtTime(0, t + 4.5, 0.4); // never drone, even if a key is sat on
+    v.release = (tr: number) => {
+      holdParam(g, tr);
+      g.setTargetAtTime(0, tr, 0.42);
+      v.reschedule(tr + 2.6);
+    };
+    return v.begin();
+  },
+};
+
+/** A battery toy keyboard with a tiny speaker. Every note hops down from the octave above. */
+const chip: InstrumentDef = {
+  id: 'chip',
+  range: [48, 93],
+  sustain: true,
+  gain: 0.38,
+  play(ctx, out, midi, amp, vel, t, kit) {
+    const f = mtof(midi);
+    const v = new Voice(ctx, out, kit, midi, t, 5.4);
+    const hp = v.filter('highpass', 280, 0.5);
+    const honk = v.filter('peaking', 1600, 1.2, 6);
+    const lp = v.filter('lowpass', 2800 + vel * 1800, 0.5);
+    hp.connect(honk).connect(lp).connect(v.vca);
+    const lfo = v.osc('sine', 7, false);
+    const vd = v.gain(0);
+    vd.gain.setValueAtTime(0, t + 0.22);
+    vd.gain.linearRampToValueAtTime(16, t + 0.4);
+    lfo.connect(vd);
+    for (const [type, mul, level] of [['square', 1, 0.7], ['triangle', 2, 0.3]] as const) {
+      const o = v.osc(type, f * mul);
+      o.frequency.setValueAtTime(f * mul * 2, t);
+      o.frequency.setValueAtTime(f * mul, t + 0.045);
+      vd.connect(o.detune);
+      o.connect(v.gain(level)).connect(hp);
+    }
+    const g = v.vca.gain;
+    g.setValueAtTime(0, t);
+    g.linearRampToValueAtTime(amp, t + 0.003);
+    g.setTargetAtTime(amp * 0.6, t + 0.05, 0.08);
+    g.setTargetAtTime(0, t + 4, 0.2);
+    v.release = (at: number) => {
+      const tr = Math.max(at, t + 0.16); // even the quickest tap gets the whole hop
+      holdParam(g, tr);
+      g.setTargetAtTime(0, tr, 0.04);
+      v.reschedule(tr + 0.35);
+    };
+    return v.begin();
+  },
+};
+
+const INST_KALIMBA = rendered('kalimba', [36, 99], 0.62, [1500, 6000]);
 
 const voice: InstrumentDef = {
   id: 'voice',
@@ -391,7 +695,7 @@ const voice: InstrumentDef = {
   gain: 0.85,
   play(ctx, out, midi, amp, vel, t, kit) {
     const sample = kit.sample;
-    if (!sample) return kalimba.play(ctx, out, midi, amp, vel, t, kit);
+    if (!sample) return INST_KALIMBA.play(ctx, out, midi, amp, vel, t, kit);
     // Keep the pitch near the recording so it never sounds like a chipmunk.
     const target = foldIntoRange(midi, sample.baseMidi - 7, sample.baseMidi + 9);
     const rate = Math.pow(2, (target - sample.baseMidi) / 12);
@@ -409,11 +713,22 @@ const voice: InstrumentDef = {
 };
 
 export const INSTRUMENTS: Record<InstrumentId, InstrumentDef> = {
-  kalimba,
-  vibes,
-  harp,
+  kalimba: INST_KALIMBA,
+  vibes: rendered('vibes', [36, 99], 0.56, [2600, 4500]),
+  harp: rendered('harp', [36, 99], 1.1, [1500, 5200]),
+  musicbox: rendered('musicbox', [36, 101], 0.5, [4200, 5000]),
+  celesta: rendered('celesta', [40, 101], 0.52, [3600, 6000]),
+  marimba: rendered('marimba', [38, 98], 0.72, [1800, 6000]),
+  banjo: rendered('banjo', [43, 96], 1.25, [3000, 7000]),
+  balafon: rendered('balafon', [38, 86], 0.82, [2600, 5000]),
+  bell: rendered('bell', [52, 105], 0.5, [5000, 7000]),
+  upright: rendered('upright', [28, 55], 1, [700, 900]),
+  round: rendered('round', [28, 55], 1, [600, 700]),
   flute,
-  musicbox,
   whistle,
+  horn,
+  fiddle,
+  sea,
+  chip,
   voice,
 };

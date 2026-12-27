@@ -202,6 +202,55 @@ export function musicNote(ctx: Ctx, x: number, y: number, s: number, color: stri
   ctx.stroke();
 }
 
+/** Paint something once onto its own canvas, at the screen's sharpness. */
+export function paint(w: number, h: number, dpr: number, fn: (x: Ctx) => void): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.ceil(w * dpr));
+  c.height = Math.max(1, Math.ceil(h * dpr));
+  const x = c.getContext('2d')!;
+  x.scale(dpr, dpr);
+  fn(x);
+  return c;
+}
+
+const sprites = new Map<string, HTMLCanvasElement>();
+
+/**
+ * A drawing centred on (0,0) that reaches `r` in every direction, painted once
+ * and stamped from then on. Lets a petal have gradients without costing a frame.
+ */
+export function stamp(ctx: Ctx, key: string, r: number, dpr: number, fn: (x: Ctx) => void) {
+  const size = Math.ceil(r);
+  const k = `${key}|${size}|${dpr}`;
+  let c = sprites.get(k);
+  if (!c) {
+    if (sprites.size > 160) sprites.delete(sprites.keys().next().value!);
+    c = paint(size * 2, size * 2, dpr, (x) => {
+      x.translate(size, size);
+      fn(x);
+    });
+    sprites.set(k, c);
+  }
+  ctx.drawImage(c, -size, -size, size * 2, size * 2);
+}
+
+/** A filled landscape ridge: two sines added together, from `base` down to `bottom`. */
+export function ridge(ctx: Ctx, w: number, bottom: number, y: (x: number) => number, fill: string | CanvasGradient) {
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.moveTo(0, bottom);
+  for (let x = 0; x <= w + 12; x += 12) ctx.lineTo(x, y(x));
+  ctx.lineTo(w + 12, bottom);
+  ctx.closePath();
+  ctx.fill();
+}
+
+export function vertical(ctx: Ctx, y0: number, y1: number, ...stops: string[]): CanvasGradient {
+  const g = ctx.createLinearGradient(0, y0, 0, y1);
+  stops.forEach((c, i) => g.addColorStop(i / (stops.length - 1), c));
+  return g;
+}
+
 const glowSprites = new Map<string, HTMLCanvasElement>();
 
 /** A soft round glow. Drawn from a cached sprite: a fresh gradient every frame is slow on CPU canvases. */

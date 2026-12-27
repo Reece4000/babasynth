@@ -14,6 +14,8 @@ export const SCALES = {
   suspended: [0, 2, 5, 7, 10], // open and floaty, no third
   dorian: [0, 3, 5, 7, 9], // soft minor with a bright sixth: a lullaby
   lydian: [0, 2, 4, 6, 9], // a raised fourth: a little bit of magic
+  minor: [0, 3, 5, 7, 10], // earthy and rhythmic
+  open: [0, 2, 5, 7, 9], // no third at all: still, wide, wintry
 } satisfies Record<string, Scale>;
 
 export const mod = (n: number, m: number) => ((n % m) + m) % m;

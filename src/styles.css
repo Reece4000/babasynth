@@ -63,11 +63,11 @@ button {
   top: 0;
   left: 0;
   right: 0;
-  padding: max(var(--gutter), env(safe-area-inset-top)) var(--gutter) 0;
+  padding: max(var(--gutter), env(safe-area-inset-top)) max(var(--gutter), env(safe-area-inset-right)) 0 max(var(--gutter), env(safe-area-inset-left));
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 12px;
+  gap: 8px;
   pointer-events: none;
   transition: opacity 0.6s ease;
 }
@@ -88,17 +88,11 @@ button {
   box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
-.tray-sep {
-  width: 1px;
-  align-self: stretch;
-  margin: 8px 2px;
-  background: rgba(58, 43, 72, 0.12);
-}
-
 .bubble {
   position: relative;
   width: var(--bubble);
   height: var(--bubble);
+  flex: none;
   border: 0;
   padding: 0;
   border-radius: 50%;
@@ -109,17 +103,19 @@ button {
   transition:
     transform 0.35s cubic-bezier(0.3, 1.6, 0.5, 1),
     box-shadow 0.25s ease;
-  touch-action: none;
+  touch-action: manipulation;
 }
 
 .bubble svg {
-  width: 72%;
-  height: 72%;
+  width: 76%;
+  height: 76%;
   transition: transform 0.35s cubic-bezier(0.3, 1.6, 0.5, 1);
 }
 
-.bubble:hover svg {
-  transform: rotate(-8deg) scale(1.06);
+@media (hover: hover) {
+  .bubble:hover svg {
+    transform: rotate(-8deg) scale(1.06);
+  }
 }
 
 .bubble:active {
@@ -127,10 +123,11 @@ button {
 }
 
 .bubble.on {
-  transform: scale(1.1);
+  transform: scale(1.08);
+  background: color-mix(in srgb, var(--tint) 45%, #fff);
   box-shadow:
     0 0 0 3px var(--accent),
-    0 8px 18px rgba(40, 20, 60, 0.18);
+    0 6px 14px rgba(40, 20, 60, 0.18);
 }
 
 .bubble.on svg {
@@ -163,14 +160,36 @@ button {
   transform: translateX(-50%) translateY(0);
 }
 
-.bubble.rec {
-  animation: pulse 1s ease-in-out infinite;
+/* Seven worlds and the settings button across the narrowest phone. */
+.phone {
+  --gutter: 10px;
+  --bubble: clamp(30px, calc((100vw - 102px) / 7), 46px);
+}
+
+.short {
+  --gutter: 10px;
+  --bubble: 38px;
+}
+
+.phone .tray,
+.short .tray {
+  gap: 4px;
+  padding: 5px;
+}
+
+.phone .top .bubble-label,
+.short .top .bubble-label {
+  display: none;
 }
 
 .top-right {
   display: flex;
   gap: 10px;
   align-items: center;
+}
+
+.phone .top-right {
+  flex-direction: column-reverse;
 }
 
 .listening {
@@ -208,6 +227,27 @@ button {
   touch-action: none;
 }
 
+.phone .hold,
+.short .hold {
+  width: 42px;
+  height: 42px;
+}
+
+.say {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--glass-strong);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: var(--shadow);
+  animation: fade 0.2s ease;
+}
+
 .hold > svg:not(.hold-ring) {
   width: 22px;
   height: 22px;
@@ -238,49 +278,57 @@ button {
   padding: 0 var(--gutter) max(calc(var(--gutter) * 0.7), env(safe-area-inset-bottom));
   transition: opacity 0.6s ease;
   isolation: isolate; /* the black keys' z-index stays inside the controller */
-  --deck: clamp(84px, 13.5vh, 124px);
-  --keyh: clamp(96px, 17vh, 168px);
+  --deck: clamp(96px, 13.5vh, 124px);
+  --keyh: clamp(96px, 16vh, 150px);
+  --body: color-mix(in srgb, var(--deep) 88%, #fff);
+  --well: color-mix(in srgb, var(--deep) 62%, #0c0714);
 }
 
 .mpk {
-  max-width: 1120px;
+  max-width: 1180px;
   margin: 0 auto;
   border-radius: clamp(20px, 2.6vmin, 30px);
   padding: clamp(8px, 1.2vmin, 12px);
-  background: linear-gradient(180deg, #4a3a5c 0%, #3a2b48 55%, #30233d 100%);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--deep) 76%, #fff) 0%, var(--body) 30%, var(--deep) 100%);
   box-shadow:
-    0 18px 40px rgba(30, 15, 45, 0.35),
-    0 3px 0 #241a2e,
-    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    0 18px 40px rgba(20, 12, 35, 0.3),
+    0 3px 0 var(--well),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
   touch-action: none;
+  transition: background 0.8s ease;
 }
 
 .deck {
   height: var(--deck);
   display: grid;
-  grid-template-columns: auto 1fr 1.25fr;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.35fr);
   grid-template-rows: minmax(0, 1fr);
   gap: clamp(8px, 1.6vw, 22px);
   align-items: center;
-  padding: 0 clamp(4px, 0.8vw, 10px) clamp(8px, 1.2vmin, 12px);
+  margin-bottom: clamp(8px, 1.2vmin, 12px);
+  padding: 0 clamp(2px, 0.6vw, 8px);
 }
 
-.deck-left {
+/* joystick, octaves and microphone */
+
+.hand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: center;
+  gap: 12px;
   height: 100%;
+  min-width: 0;
 }
 
 .stick {
   position: relative;
-  height: 82%;
+  height: 84%;
   aspect-ratio: 1;
   border-radius: 50%;
-  background: radial-gradient(circle at 50% 40%, #2a1f35, #1d1526);
+  background: radial-gradient(circle at 50% 40%, var(--well), color-mix(in srgb, var(--well) 70%, #000));
   box-shadow:
-    inset 0 3px 8px rgba(0, 0, 0, 0.5),
-    0 1px 0 rgba(255, 255, 255, 0.12);
+    inset 0 3px 8px rgba(0, 0, 0, 0.45),
+    0 1px 0 rgba(255, 255, 255, 0.2);
   touch-action: none;
   cursor: grab;
 }
@@ -289,8 +337,8 @@ button {
   position: absolute;
   inset: 22%;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #ffffff, #e6dff0 55%, #b9aecb);
-  box-shadow: 0 6px 10px rgba(0, 0, 0, 0.45);
+  background: radial-gradient(circle at 35% 30%, #ffffff, color-mix(in srgb, var(--accent) 35%, #fff) 55%, var(--accent));
+  box-shadow: 0 6px 10px rgba(0, 0, 0, 0.4);
   transition: transform 0.35s cubic-bezier(0.3, 1.8, 0.5, 1);
 }
 
@@ -301,20 +349,21 @@ button {
 .octave {
   display: grid;
   justify-items: center;
-  gap: 6px;
+  gap: 7px;
 }
 
 .octave button {
-  width: clamp(28px, 3.6vmin, 36px);
-  height: clamp(22px, 2.8vmin, 28px);
+  width: 44px;
+  height: 36px;
   border: 0;
-  border-radius: 8px;
-  background: #5b4a6e;
+  padding: 0;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.2);
   color: #fff;
   font-weight: 700;
-  font-size: 16px;
+  font-size: 20px;
   line-height: 1;
-  box-shadow: 0 2px 0 #241a2e;
+  box-shadow: 0 2px 0 var(--well);
   touch-action: none;
 }
 
@@ -325,14 +374,14 @@ button {
 
 .oct-dots {
   display: flex;
-  gap: 3px;
+  gap: 4px;
 }
 
 .oct-dots i {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.28);
 }
 
 .oct-dots i.on {
@@ -340,31 +389,60 @@ button {
   box-shadow: 0 0 6px #ffd15c;
 }
 
+.mic {
+  width: 56px;
+  height: 56px;
+  flex: none;
+  border: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: #fff;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 3px 0 var(--well);
+  touch-action: manipulation;
+}
+
+.mic svg {
+  width: 70%;
+  height: 70%;
+}
+
+.mic.on {
+  background: #ffe1e9;
+  box-shadow:
+    0 0 0 3px #ff7a9c,
+    0 0 18px rgba(255, 122, 156, 0.7);
+}
+
+.mic.rec {
+  animation: pulse 1s ease-in-out infinite;
+}
+
+/* pads */
+
 .pads {
   height: 100%;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   grid-template-rows: repeat(2, minmax(0, 1fr));
   gap: clamp(5px, 0.8vmin, 9px);
-  max-width: calc(var(--deck) * 2.3);
-  justify-self: center;
   width: 100%;
 }
 
 .pad {
   border: 0;
   padding: 0;
-  border-radius: clamp(8px, 1.2vmin, 12px);
-  background: color-mix(in srgb, var(--p) 28%, #2a1f35);
+  border-radius: clamp(12px, 1.6vmin, 16px);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--p) 62%, #fff), color-mix(in srgb, var(--p) 88%, #fff));
   box-shadow:
-    inset 0 -3px 0 rgba(0, 0, 0, 0.25),
-    inset 0 0 0 1.5px color-mix(in srgb, var(--p) 55%, transparent);
+    inset 0 -3px 0 color-mix(in srgb, var(--p) 80%, #5a2a40),
+    inset 0 2px 0 rgba(255, 255, 255, 0.5);
   display: grid;
   place-items: center;
   touch-action: none;
   transition:
     transform 0.12s ease,
-    background 0.2s ease,
     box-shadow 0.2s ease;
   min-width: 0;
   min-height: 0;
@@ -372,112 +450,170 @@ button {
 }
 
 .pad svg {
-  width: 74%;
-  height: 74%;
+  width: 82%;
+  height: 82%;
   transition: transform 0.25s cubic-bezier(0.3, 1.8, 0.5, 1);
 }
 
 .pad.hit,
 .pad:active {
   transform: scale(0.94);
-  background: var(--p);
   box-shadow:
-    0 0 18px color-mix(in srgb, var(--p) 80%, transparent),
-    inset 0 2px 0 rgba(255, 255, 255, 0.35);
+    0 0 20px var(--p),
+    inset 0 2px 0 rgba(255, 255, 255, 0.5);
 }
 
 .pad.hit svg {
-  transform: scale(1.15) rotate(-6deg);
+  transform: scale(1.18) rotate(-6deg);
 }
+
+/* knobs */
 
 .knobs {
   height: 100%;
+  width: 100%;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   grid-template-rows: repeat(2, minmax(0, 1fr));
-  gap: 4px clamp(4px, 1vw, 14px);
+  gap: 5px;
 }
 
 .knob {
-  display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
-  justify-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   min-height: 0;
   min-width: 0;
+  padding: 3px 4px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.1);
+  touch-action: none;
+  cursor: grab;
+  outline-offset: 1px;
+  transition: background 0.2s ease;
+}
+
+.knob:active,
+.knob.turned {
+  background: rgba(255, 255, 255, 0.24);
 }
 
 .knob-dial {
   height: 100%;
+  max-width: 60%;
   min-height: 0;
   aspect-ratio: 1;
-  touch-action: none;
-  cursor: ns-resize;
+  flex: none;
   overflow: visible;
 }
 
 .knob-track,
 .knob-value {
   fill: none;
-  stroke-width: 4;
+  stroke-width: 5;
   stroke-linecap: round;
 }
 
 .knob-track {
-  stroke: rgba(255, 255, 255, 0.12);
+  stroke: var(--well);
+  opacity: 0.7;
 }
 
 .knob-value {
   stroke: var(--k);
-  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--k) 70%, transparent));
 }
 
 .knob-cap {
-  fill: #f6f1fb;
-  stroke: #cfc3dc;
+  fill: #fff;
+  stroke: rgba(60, 40, 80, 0.2);
   stroke-width: 1;
-  filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.45));
 }
 
 .knob-tick {
-  stroke: #3a2b48;
-  stroke-width: 3;
+  stroke: var(--ink);
+  stroke-width: 3.4;
   stroke-linecap: round;
 }
 
-.knob.turned .knob-cap {
-  fill: color-mix(in srgb, var(--k) 25%, #ffffff);
-}
-
 .knob-label {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  font-size: clamp(9px, 1.15vmin, 11px);
+  display: grid;
+  justify-items: center;
+  gap: 1px;
+  font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0.02em;
-  color: rgba(255, 255, 255, 0.7);
+  color: #fff;
   white-space: nowrap;
-  line-height: 1.2;
+  line-height: 1.15;
 }
 
 .knob-label svg {
-  width: 1.15em;
-  height: 1.15em;
+  width: 17px;
+  height: 17px;
   color: var(--k);
 }
 
-.knob.turned .knob-label {
-  color: #fff;
+.knob-ring {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + clamp(10px, 3vh, 34px));
+  width: clamp(104px, 24vmin, 168px);
+  aspect-ratio: 1;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: var(--shadow);
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  pointer-events: none;
+  color: var(--k);
+  animation: ring-in 0.18s cubic-bezier(0.3, 1.5, 0.5, 1);
 }
+
+.knob-ring > svg:first-child {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.knob-ring > svg:not(:first-child) {
+  width: clamp(36px, 8vmin, 58px);
+  height: clamp(36px, 8vmin, 58px);
+}
+
+.knob-ring span {
+  font-size: clamp(14px, 2.4vmin, 18px);
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.ring-track,
+.ring-value {
+  fill: none;
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+
+.ring-track {
+  stroke: rgba(58, 43, 72, 0.1);
+}
+
+.ring-value {
+  stroke: var(--k);
+}
+
+/* keys */
 
 .mkeys {
   position: relative;
   height: var(--keyh);
   display: flex;
   gap: 0;
-  border-radius: clamp(10px, 1.4vmin, 14px);
+  border-radius: clamp(12px, 1.6vmin, 18px);
   overflow: hidden;
-  background: #241a2e;
+  background: var(--well);
   padding: 3px 3px 0;
   touch-action: none;
 }
@@ -486,11 +622,9 @@ button {
   position: relative;
   flex: 1;
   margin: 0 1.5px;
-  border-radius: 0 0 clamp(8px, 1.2vmin, 12px) clamp(8px, 1.2vmin, 12px);
-  background: linear-gradient(180deg, #ffffff 0%, #fbf7f2 80%, #efe7dc 100%);
-  box-shadow:
-    inset 0 -6px 0 #e3d8ca,
-    0 2px 0 rgba(0, 0, 0, 0.2);
+  border-radius: 0 0 clamp(10px, 1.6vmin, 16px) clamp(10px, 1.6vmin, 16px);
+  background: linear-gradient(180deg, #ffffff 0%, #fdfaf6 78%, #f1e9de 100%);
+  box-shadow: inset 0 -5px 0 color-mix(in srgb, var(--c) 38%, #e9ded0);
   transition:
     background 0.1s ease,
     transform 0.1s ease;
@@ -499,83 +633,216 @@ button {
 
 .wkey .tab {
   position: absolute;
-  left: 18%;
-  right: 18%;
-  bottom: 14%;
-  height: clamp(6px, 1.4vmin, 12px);
-  border-radius: 999px;
-  background: var(--c);
-  opacity: 0.85;
-  transition: all 0.15s ease;
+  left: 50%;
+  bottom: 10%;
+  width: min(78%, 46px);
+  aspect-ratio: 1;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 28%, color-mix(in srgb, var(--c) 55%, #fff), var(--c) 75%);
+  display: grid;
+  place-items: center;
+  transition: transform 0.18s cubic-bezier(0.3, 1.9, 0.5, 1);
+}
+
+.key-face {
+  width: 78%;
+  overflow: visible;
 }
 
 .wkey.lit {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--c) 30%, #fff) 0%, color-mix(in srgb, var(--c) 55%, #fff) 100%);
-  box-shadow:
-    inset 0 -2px 0 color-mix(in srgb, var(--c) 60%, #fff),
-    0 0 0 rgba(0, 0, 0, 0);
-  transform: translateY(2px);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--c) 26%, #fff) 0%, color-mix(in srgb, var(--c) 55%, #fff) 100%);
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--c) 60%, #fff);
 }
 
 .wkey.lit .tab {
-  opacity: 1;
-  bottom: 12%;
-  height: clamp(10px, 2.2vmin, 18px);
-  box-shadow: 0 0 14px var(--c);
+  transform: translateX(-50%) translateY(-12%) scale(1.14);
 }
 
 .bkey {
   position: absolute;
   top: 3px;
-  height: 60%;
+  height: 52%;
   z-index: 2;
-  border-radius: 0 0 clamp(6px, 0.9vmin, 9px) clamp(6px, 0.9vmin, 9px);
-  background: linear-gradient(180deg, #4b3b5d 0%, #34273f 85%, #2a1f35 100%);
+  border-radius: 0 0 clamp(8px, 1.1vmin, 12px) clamp(8px, 1.1vmin, 12px);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--deep) 72%, #000) 0%, var(--well) 100%);
   box-shadow:
-    inset 0 -5px 0 #1d1526,
-    0 3px 4px rgba(0, 0, 0, 0.35);
+    inset 0 -5px 0 color-mix(in srgb, var(--well) 60%, #000),
+    0 3px 4px rgba(0, 0, 0, 0.3);
   transition: transform 0.1s ease;
 }
 
 .bkey .tab {
   position: absolute;
-  left: 26%;
-  right: 26%;
-  bottom: 14%;
-  height: clamp(5px, 1vmin, 8px);
-  border-radius: 999px;
+  left: 50%;
+  bottom: 16%;
+  width: min(46%, 16px);
+  aspect-ratio: 1;
+  transform: translateX(-50%);
+  border-radius: 50%;
   background: var(--c);
-  transition: all 0.15s ease;
+  transition: transform 0.15s ease;
 }
 
 .bkey.lit {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--c) 55%, #4b3b5d) 0%, color-mix(in srgb, var(--c) 75%, #34273f) 100%);
-  box-shadow:
-    inset 0 -2px 0 #1d1526,
-    0 0 16px color-mix(in srgb, var(--c) 70%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--c) 55%, var(--deep)) 0%, var(--c) 100%);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--c) 70%, transparent);
   transform: translateY(2px);
 }
 
 .bkey.lit .tab {
   background: #fff;
+  transform: translateX(-50%) scale(1.25);
 }
 
-@media (max-width: 760px) {
-  .mpk-wrap {
-    --deck: clamp(52px, 9vh, 70px);
-  }
-  .deck {
-    grid-template-columns: 1fr;
-  }
-  .deck-left,
-  .knobs {
-    display: none;
-  }
-  .pads {
-    grid-template-columns: repeat(8, minmax(0, 1fr));
-    grid-template-rows: minmax(0, 1fr);
-    max-width: none;
-  }
+/* Upright tablets: the knobs get a row of their own. */
+
+.tall .mpk-wrap {
+  --row: clamp(76px, 7.6vh, 96px);
+  --deck: calc(var(--row) * 2 + 8px);
+  --keyh: clamp(120px, 14vh, 170px);
+}
+
+.tall .deck {
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+}
+
+.tall .pads {
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.tall .knobs {
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.tall .knob,
+.phone .knob {
+  flex-direction: column;
+  gap: 1px;
+}
+
+.tall .knob-dial,
+.phone .knob-dial {
+  height: auto;
+  flex: 1 1 0;
+  max-width: 100%;
+}
+
+.tall .knob-label,
+.phone .knob-label {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.tall .knob-label svg,
+.phone .knob-label svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* Phones: the controller is the bottom of the screen, one part of the deck at a time. */
+
+.phone .mpk-wrap,
+.short .mpk-wrap {
+  padding: 0;
+}
+
+.phone .mpk,
+.short .mpk {
+  max-width: none;
+  border-radius: 22px 22px 0 0;
+  box-shadow:
+    0 -8px 26px rgba(20, 12, 35, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+.phone .mpk {
+  --deck: clamp(94px, 14.5vh, 128px);
+  --keyh: clamp(96px, 16vh, 150px);
+  padding: 8px 8px max(8px, env(safe-area-inset-bottom));
+}
+
+.phone .deck,
+.short .deck {
+  grid-template-columns: 44px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 8px;
+  padding: 0;
+}
+
+.phone .deck {
+  margin-bottom: 8px;
+}
+
+.rail {
+  height: 100%;
+  display: grid;
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.rail button {
+  border: 0;
+  padding: 0;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.12);
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  touch-action: manipulation;
+}
+
+.rail button.on {
+  background: rgba(255, 255, 255, 0.36);
+}
+
+.rail svg {
+  height: 26px;
+  width: 26px;
+}
+
+.phone .folded .deck {
+  height: 36px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.phone .folded .rail {
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+}
+
+/* On its side, the deck sits beside the keys so the picture keeps its height. */
+
+.short .mpk {
+  --keyh: clamp(100px, 33vh, 150px);
+  display: flex;
+  gap: 8px;
+  padding: 8px max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+}
+
+.short .deck {
+  flex: 0 1 46%;
+  height: var(--keyh);
+  margin: 0;
+}
+
+.short .folded .deck {
+  flex: 0 0 44px;
+  grid-template-columns: 44px;
+}
+
+.short .mkeys {
+  flex: 1 1 0;
+}
+
+.short .knob-label {
+  font-size: 11px;
 }
 
 /* ---------- recording ---------- */
@@ -699,30 +966,62 @@ button {
   letter-spacing: 0.04em;
 }
 
-.chips {
-  list-style: none;
-  margin: clamp(16px, 3vmin, 26px) 0 0;
+.start-card .tray {
+  --bubble: clamp(34px, calc((100vw - 150px) / 7), 52px);
+  width: fit-content;
+  margin: clamp(18px, 3.4vmin, 28px) auto 0;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
+  gap: 6px;
 }
 
-.chips li {
-  font-size: 13px;
-  font-weight: 600;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: #fff;
-  color: #6b5a7b;
-  box-shadow: 0 2px 8px rgba(40, 20, 60, 0.08);
+.start-card .bubble {
+  background: color-mix(in srgb, var(--tint) 50%, #fff);
+}
+
+.start-card .bubble-label {
+  display: none;
+}
+
+.phone .tip,
+.short .tip,
+.tall .tip {
+  display: none;
 }
 
 .tip {
-  margin: 16px 0 0;
-  font-size: 13px;
+  margin: 14px 0 0;
+  font-size: 14px;
   color: var(--muted);
+}
+
+/* A phone on its side: name on the left, play on the right. */
+.short .start-card {
+  width: min(720px, 100%);
+  padding: 20px 28px;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  column-gap: 28px;
+  text-align: left;
+}
+
+.short .start-card .logo {
+  font-size: 54px;
+}
+
+.short .start-card .play {
+  grid-column: 2;
+  grid-row: 1 / span 4;
+  margin: 0;
+}
+
+.short .start-card .tray {
+  --bubble: 42px;
+  margin: 16px 0 0;
 }
 
 /* ---------- grown-ups panel ---------- */
@@ -1128,7 +1427,7 @@ button {
   }
 }
 
-@keyframes pop-in {
+@keyframes ring-in {
   from {
     opacity: 0;
     transform: translateX(-50%) scale(0.8);
@@ -1151,19 +1450,6 @@ button {
 @keyframes slide {
   from {
     transform: translateX(100%);
-  }
-}
-
-@media (max-width: 560px) {
-  .bubble-label {
-    display: none;
-  }
-  .tray {
-    gap: 3px;
-    padding: 4px;
-  }
-  :root {
-    --bubble: clamp(36px, 10vw, 46px);
   }
 }
 

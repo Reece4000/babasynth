@@ -1,8 +1,57 @@
 import { LIGHT } from '../core/device';
-import { INSTRUMENTS, holdParam, type InstrumentDef, type InstrumentId, type Kit, type VoiceHandle, type VoiceSample } from './instruments';
+import { Bank, INSTRUMENTS, holdParam, type InstrumentDef, type InstrumentId, type Kit, type VoiceHandle, type VoiceSample } from './instruments';
+import { foldIntoRange, mtof } from './music';
+import { room, type DrumId, type Room } from './render';
 
-const MAX_VOICES = LIGHT ? 12 : 22;
-const MAX_BACKGROUND = LIGHT ? 4 : 8; // the band's arps and strums, ambient sparkles
+// Rendered notes are one buffer and one filter each, so there's room for plenty.
+const MAX_VOICES = LIGHT ? 16 : 28;
+const MAX_BACKGROUND = LIGHT ? 6 : 12; // the band's arps and strums, ambient sparkles
+const MAX_SINGERS = LIGHT ? 3 : 5;
+
+/** The places the worlds sound like. */
+const ROOMS = {
+  meadow: { rt: 1.5, pre: 0.014, bright: 0.7, early: 0.5 },
+  underwater: { rt: 3.4, pre: 0.03, bright: 0.3, early: 0.2 },
+  barn: { rt: 1.1, pre: 0.008, bright: 0.6, early: 1.1 },
+  hall: { rt: 3.6, pre: 0.026, bright: 0.5, early: 0.25 },
+  nursery: { rt: 0.95, pre: 0.006, bright: 0.8, early: 0.9 },
+  snowfield: { rt: 2.8, pre: 0.02, bright: 0.85, early: 0.2 },
+  canopy: { rt: 1.8, pre: 0.012, bright: 0.55, early: 1.3 },
+} satisfies Record<string, Room>;
+export type RoomId = keyof typeof ROOMS;
+
+/** Who joins in when a key is held down. */
+interface SingerSpec {
+  range: [number, number];
+  tilt: number; // how fast the harmonics fall away: low is buzzy, high is pure
+  odd?: boolean; // odd harmonics only, which sounds hollow
+  mouth: [number, number, number][]; // formants [Hz, Q, gain]
+  from: number; // slides up to the note from this fraction of it
+  glide: number; // seconds that takes
+  attack: number;
+  vib: [number, number]; // Hz, cents
+  wow: [number, number]; // the mouth opening and closing: Hz, cents
+  spread: number; // cents each of the pair is off
+  level: number;
+}
+
+const SINGERS = {
+  // A small child, "aah".
+  child: { range: [57, 80], tilt: 1.15, mouth: [[720, 5, 1], [1170, 7, 0.59], [2850, 8, 0.2]], from: 0.97, glide: 0.12, attack: 0.16, vib: [5.3, 14], wow: [1, 0], spread: 6, level: 0.5 },
+  // A whale, sliding a long way up and rolling slowly.
+  whale: { range: [52, 71], tilt: 1.4, mouth: [[330, 3, 1], [760, 4, 0.7], [1700, 6, 0.2]], from: 0.55, glide: 0.6, attack: 0.25, vib: [0.9, 24], wow: [0.6, 600], spread: 8, level: 0.5 },
+  // A fiddle, bowed hard.
+  fiddle: { range: [62, 86], tilt: 0.85, mouth: [[520, 2, 0.8], [1250, 2.2, 0.9], [2900, 2, 0.8]], from: 0.985, glide: 0.05, attack: 0.07, vib: [6.2, 18], wow: [1, 0], spread: 3, level: 0.4 },
+  // A didgeridoo, its mouth going round twice a beat.
+  didgeridoo: { range: [38, 50], tilt: 0.8, mouth: [[400, 4, 1], [1050, 6, 0.9], [2100, 8, 0.5]], from: 0.9, glide: 0.08, attack: 0.05, vib: [5, 4], wow: [3.47, 900], spread: 4, level: 0.6 },
+  // A far-off choir, high and pure.
+  choir: { range: [69, 90], tilt: 1.9, mouth: [[900, 1.2, 1], [1900, 2.5, 0.5], [3800, 3, 0.3]], from: 1, glide: 0.01, attack: 0.4, vib: [4.4, 8], wow: [1, 0], spread: 12, level: 0.42 },
+  // Someone humming with their mouth shut.
+  hum: { range: [50, 71], tilt: 2, mouth: [[270, 1.6, 1], [640, 4, 0.22], [2300, 6, 0.03]], from: 0.94, glide: 0.2, attack: 0.2, vib: [4.8, 16], wow: [1, 0], spread: 4, level: 0.5 },
+  // A toy robot, going wah-wah-wah.
+  robot: { range: [48, 69], tilt: 0.7, odd: true, mouth: [[620, 5, 1], [1450, 8, 0.9], [2500, 9, 0.35]], from: 1, glide: 0.01, attack: 0.02, vib: [7.5, 8], wow: [5, 1000], spread: 7, level: 0.5 },
+} satisfies Record<string, SingerSpec>;
+export type SingerId = keyof typeof SINGERS;
 
 /**
  * iPhones mute Web Audio when the ring/silent switch is on, unless the page is
@@ -59,33 +108,15 @@ function makeNoise(ctx: BaseAudioContext, seconds = 4): AudioBuffer {
   return buf;
 }
 
-function makeImpulse(ctx: BaseAudioContext, seconds = 3.4): AudioBuffer {
-  const rate = ctx.sampleRate;
-  const len = Math.floor(rate * seconds);
-  const pre = Math.floor(rate * 0.018);
-  const buf = ctx.createBuffer(2, len, rate);
-  for (let ch = 0; ch < 2; ch++) {
-    const d = buf.getChannelData(ch);
-    let lp = 0;
-    for (let i = 0; i < len; i++) {
-      if (i < pre) {
-        d[i] = 0;
-        continue;
-      }
-      const x = (i - pre) / (len - pre);
-      const env = Math.pow(1 - x, 2.6) * Math.min(1, (i - pre) / (rate * 0.01));
-      const k = 0.75 - 0.6 * x; // darker as it decays, like a real room
-      lp += ((Math.random() * 2 - 1) - lp) * k;
-      d[i] = lp * env * 0.5;
-    }
-  }
-  return buf;
-}
-
 export interface PlayOpts {
   gain?: number;
   when?: number;
-  dest?: AudioNode;
+  pan?: number; // -1..1
+}
+
+interface Singer {
+  gain: GainNode;
+  oscs: OscillatorNode[];
 }
 
 export class AudioEngine {
@@ -104,6 +135,23 @@ export class AudioEngine {
   private delayR: DelayNode;
   private delayFb: GainNode;
   private vibDepth: GainNode;
+  private verbIn: GainNode;
+  private verbOut: GainNode;
+  private rooms = new Map<RoomId, AudioBuffer>();
+  private roomId: RoomId | null = null;
+  private roomOut: GainNode | null = null;
+  private pans: StereoPannerNode[] = [];
+  private bgPans: StereoPannerNode[] = [];
+  private throat: GainNode;
+  private formants: BiquadFilterNode[] = [];
+  private formantGains: GainNode[] = [];
+  private singerVib: GainNode;
+  private singers = new Map<string, Singer>();
+  private singer: SingerSpec = SINGERS.child;
+  private singerWaves = new Map<SingerSpec, PeriodicWave>();
+  private singerRate: AudioParam;
+  private wowRate: AudioParam;
+  private wowDepth: GainNode;
   private voices: VoiceHandle[] = [];
   private background: VoiceHandle[] = [];
   private held = new Map<string, { voice: VoiceHandle; inst: InstrumentDef }>();
@@ -124,14 +172,13 @@ export class AudioEngine {
     this.atmosBus = ctx.createGain();
     this.sfxBus = ctx.createGain();
     const pre = ctx.createGain();
+    pre.gain.value = 0.62; // leaves the compressor room, so a busy moment still sounds bigger than a calm one
 
     // Reverb
-    const verbIn = ctx.createGain();
-    const conv = ctx.createConvolver();
-    conv.buffer = makeImpulse(ctx, LIGHT ? 2.2 : 3.4);
-    const verbOut = ctx.createGain();
-    verbOut.gain.value = 0.9;
-    verbIn.connect(conv).connect(verbOut).connect(pre);
+    const verbIn = (this.verbIn = ctx.createGain());
+    this.verbOut = ctx.createGain();
+    this.verbOut.gain.value = 0.9;
+    this.verbOut.connect(pre);
     this.reverbSend = ctx.createGain();
     this.atmosVerb = ctx.createGain();
     this.atmosVerb.gain.value = 0.55;
@@ -173,6 +220,41 @@ export class AudioEngine {
     this.atmosBus.connect(pre);
     this.sfxBus.connect(pre);
 
+    // Low notes to the left, high notes to the right, like sitting at a piano.
+    const row = (bus: AudioNode) =>
+      Array.from({ length: 7 }, (_, i) => {
+        const p = ctx.createStereoPanner();
+        p.pan.value = (i - 3) / 3;
+        p.connect(bus);
+        return p;
+      });
+    this.pans = row(this.instBus);
+    this.bgPans = row(this.atmosBus);
+
+    // One throat for all the singers: a bank of formants, so each extra voice is only two oscillators.
+    this.throat = ctx.createGain();
+    const throatOut = ctx.createGain();
+    throatOut.gain.value = 1;
+    this.wowDepth = ctx.createGain();
+    this.wowDepth.gain.value = 0;
+    const wow = ctx.createOscillator();
+    this.wowRate = wow.frequency;
+    wow.connect(this.wowDepth);
+    wow.start();
+    this.singer.mouth.forEach(([f, q, g]) => {
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = f;
+      bp.Q.value = q;
+      const fg = ctx.createGain();
+      fg.gain.value = g;
+      this.wowDepth.connect(bp.detune);
+      this.throat.connect(bp).connect(fg).connect(throatOut);
+      this.formants.push(bp);
+      this.formantGains.push(fg);
+    });
+    throatOut.connect(this.instBus);
+
     // Master: soft top end, then glue and a hard ceiling so nothing is ever harsh.
     this.tone = ctx.createBiquadFilter();
     this.tone.type = 'lowpass';
@@ -209,8 +291,142 @@ export class AudioEngine {
     this.vibDepth.gain.value = 0;
     vib.connect(this.vibDepth);
     vib.start();
+    const vibRate = ctx.createGain();
+    vibRate.gain.value = Math.LN2 / 1200; // cents to a fraction of playback speed
+    this.vibDepth.connect(vibRate);
 
-    this.kit = { noise: makeNoise(ctx), vibrato: this.vibDepth, pluckCache: new Map(), sample: null };
+    this.singerVib = ctx.createGain();
+    this.singerVib.gain.value = 14;
+    const sv = ctx.createOscillator();
+    sv.frequency.value = 5.3;
+    this.singerRate = sv.frequency;
+    sv.connect(this.singerVib);
+    sv.start();
+
+    this.kit = { noise: makeNoise(ctx), vibrato: this.vibDepth, vibratoRate: vibRate, bank: new Bank(ctx), sample: null };
+  }
+
+  /** Move to another room, letting the old one ring out underneath. */
+  setRoom(id: RoomId) {
+    if (id === this.roomId) return;
+    this.roomId = id;
+    const ctx = this.ctx;
+    const t = this.now;
+    let buf = this.rooms.get(id);
+    if (!buf) {
+      const spec: Room = { ...ROOMS[id] };
+      if (LIGHT) spec.rt = Math.min(2.2, spec.rt * 0.8);
+      const ch = room(ctx.sampleRate, spec);
+      buf = ctx.createBuffer(2, ch[0].length, ctx.sampleRate);
+      ch.forEach((d, i) => buf!.copyToChannel(d, i));
+      this.rooms.set(id, buf);
+    }
+    const conv = ctx.createConvolver();
+    conv.buffer = buf;
+    const gate = ctx.createGain();
+    gate.gain.setValueAtTime(0, t);
+    gate.gain.linearRampToValueAtTime(1, t + 0.5);
+    this.verbIn.connect(gate).connect(conv).connect(this.verbOut);
+    const old = this.roomOut;
+    if (old) {
+      old.gain.cancelScheduledValues(t);
+      old.gain.setTargetAtTime(0, t, 0.15);
+      window.setTimeout(() => {
+        this.verbIn.disconnect(old);
+        old.disconnect();
+      }, 1200);
+    }
+    this.roomOut = gate;
+  }
+
+  /** Who sings along with held notes. */
+  setSinger(id: SingerId) {
+    const s: SingerSpec = SINGERS[id];
+    this.singer = s;
+    const t = this.now;
+    s.mouth.forEach(([f, q, g], i) => {
+      this.formants[i].frequency.setTargetAtTime(f, t, 0.1);
+      this.formants[i].Q.setTargetAtTime(q, t, 0.1);
+      this.formantGains[i].gain.setTargetAtTime(g, t, 0.1);
+    });
+    this.singerRate.setTargetAtTime(s.vib[0], t, 0.1);
+    this.singerVib.gain.setTargetAtTime(s.vib[1], t, 0.1);
+    this.wowRate.setTargetAtTime(s.wow[0], t, 0.1);
+    this.wowDepth.gain.setTargetAtTime(s.wow[1], t, 0.1);
+  }
+
+  private singerWave(s: SingerSpec) {
+    let w = this.singerWaves.get(s);
+    if (!w) {
+      const im = Float32Array.from({ length: 28 }, (_, n) => (n === 0 || (s.odd && n % 2 === 0) ? 0 : 1 / Math.pow(n, s.tilt)));
+      this.singerWaves.set(s, (w = this.ctx.createPeriodicWave(new Float32Array(28), im)));
+    }
+    return w;
+  }
+
+  /** A key is being held: a little voice joins in on the note and stays until it's let go. */
+  sing(key: string, midi: number) {
+    this.hush(key);
+    while (this.singers.size >= MAX_SINGERS) this.hush(this.singers.keys().next().value!);
+    const ctx = this.ctx;
+    const t = this.now;
+    const s = this.singer;
+    const f = mtof(foldIntoRange(midi, s.range[0], s.range[1]));
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, t);
+    gain.gain.setTargetAtTime(s.level / Math.sqrt(1 + this.singers.size * 0.6), t, s.attack);
+    gain.gain.setTargetAtTime(0, t + 7, 0.6); // a sat-on key gets tired eventually
+    const oscs = [-s.spread, s.spread].map((cents) => {
+      const o = ctx.createOscillator();
+      o.setPeriodicWave(this.singerWave(s));
+      o.frequency.setValueAtTime(f * s.from, t);
+      o.frequency.exponentialRampToValueAtTime(f, t + s.glide);
+      o.detune.value = cents;
+      this.singerVib.connect(o.detune);
+      this.vibDepth.connect(o.detune);
+      o.connect(gain);
+      o.start(t);
+      o.stop(t + 11);
+      return o;
+    });
+    oscs[0].onended = () => {
+      for (const o of oscs) {
+        try {
+          this.singerVib.disconnect(o.detune);
+          this.vibDepth.disconnect(o.detune);
+        } catch {
+          /* already gone */
+        }
+      }
+      gain.disconnect();
+    };
+    gain.connect(this.throat);
+    this.singers.set(key, { gain, oscs });
+  }
+
+  hush(key: string) {
+    const s = this.singers.get(key);
+    if (!s) return;
+    this.singers.delete(key);
+    const t = this.now;
+    holdParam(s.gain.gain, t);
+    s.gain.gain.setTargetAtTime(0, t, 0.14);
+    for (const o of s.oscs) o.stop(t + 1);
+  }
+
+  drum(id: DrumId, when: number, gain: number, out: AudioNode, rate = 1) {
+    const s = this.ctx.createBufferSource();
+    s.buffer = this.kit.bank.drum(id);
+    s.playbackRate.value = rate;
+    const g = this.ctx.createGain();
+    g.gain.value = gain;
+    s.connect(g).connect(out);
+    s.start(when);
+  }
+
+  /** The nearest of seven seats, never quite at the far ends. */
+  private panAt(row: StereoPannerNode[], pan: number) {
+    return row[Math.round((Math.min(1, Math.max(-1, pan)) * 0.75 + 1) * 3)];
   }
 
   get now() {
@@ -320,13 +536,14 @@ export class AudioEngine {
     const amp = inst.gain * velCurve * density * tilt * (opts.gain ?? 1);
 
     while (this.voices.length >= MAX_VOICES) this.voices.shift()?.kill(t);
-    const voice = inst.play(this.ctx, opts.dest ?? this.instBus, midi, amp, vel, t, this.kit);
+    const voice = inst.play(this.ctx, this.panAt(this.pans, opts.pan ?? 0), midi, amp, vel, t, this.kit);
     this.voices.push(voice);
     this.held.set(key, { voice, inst });
     return voice;
   }
 
   noteOff(key: string) {
+    this.hush(key);
     const h = this.held.get(key);
     if (!h) return;
     this.held.delete(key);
@@ -334,19 +551,19 @@ export class AudioEngine {
   }
 
   /** Background notes from the accompaniment: no key, no density ducking. */
-  playBackground(instId: InstrumentId, midi: number, amp: number, when: number, vel = 0.5) {
+  playBackground(instId: InstrumentId, midi: number, amp: number, when: number, vel = 0.5, pan = 0) {
     const inst = INSTRUMENTS[instId];
     this.prune(when);
     if (this.voices.length >= MAX_VOICES) return;
     this.background = this.background.filter((b) => b.end > when);
     while (this.background.length >= MAX_BACKGROUND) this.background.shift()?.kill(when);
-    const v = inst.play(this.ctx, this.atmosBus, midi, amp * inst.gain, vel, when, this.kit);
+    const v = inst.play(this.ctx, this.panAt(this.bgPans, pan), midi, amp * inst.gain, vel, when, this.kit);
     if (inst.sustain) v.release(when + 0.35);
     this.background.push(v);
   }
 
   /** An output for one animal call: quieter when several overlap, and at most four at once. */
-  creatureOut(): GainNode {
+  creatureOut(level = 1): GainNode {
     const t = this.now;
     this.creatures = this.creatures.filter((c) => t - c.start < 1.8);
     while (this.creatures.length >= 4) {
@@ -355,7 +572,7 @@ export class AudioEngine {
       old.gain.gain.linearRampToValueAtTime(0, t + 0.08);
     }
     const g = this.ctx.createGain();
-    g.gain.value = 1 / Math.sqrt(1 + 0.7 * this.creatures.length);
+    g.gain.value = level / Math.sqrt(1 + 0.7 * this.creatures.length);
     g.connect(this.sfxBus);
     this.creatures.push({ gain: g, start: t });
     window.setTimeout(() => g.disconnect(), 3000);
@@ -367,6 +584,7 @@ export class AudioEngine {
     for (const v of this.voices) v.kill(t);
     this.voices = [];
     this.held.clear();
+    for (const k of [...this.singers.keys()]) this.hush(k);
   }
 
   private prune(t: number) {

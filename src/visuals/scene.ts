@@ -1,12 +1,14 @@
 import type { NoteEvent } from '../core/types';
+import type { CreatureId } from '../audio/creatures';
 import { circle, musicNote, sparkle, type Ctx } from './draw';
-import { TAU, clamp, easeOutCubic, rand } from './util';
+import { TAU, approach, blink, clamp, easeOutCubic, rand } from './util';
 
 /** Everything an entity needs to know about the moment. */
 export interface Env {
   w: number;
   h: number;
-  u: number; // unit: min(w, h)
+  u: number; // the unit things are sized in: grows with the part of the scene you can see
+  vis: number; // height of that part, between the top controls and the keyboard
   dpr: number; // canvas pixels per CSS px; cached layers should match it
   floor: number; // y where the on-screen keys begin; ground lives just above
   top: number; // y below the top controls
@@ -43,8 +45,104 @@ export interface Entity {
   retire?(): void;
 }
 
+/** What a finger landed on. */
+export type Touched =
+  | { kind: 'creature'; who: Creature }
+  | { kind: 'hero' }
+  | { kind: 'thing'; call?: CreatureId; tune?: number[] }; // scenery: a cloud, a barn door
+
+/** Something with a face that a note made. Tap it and it plays that note again; hold the key and it sings on. */
+export abstract class Creature implements Entity {
+  dead = false;
+  x: number;
+  y: number;
+  s: number;
+  readonly note: NoteEvent;
+  readonly ci: number;
+  readonly seed = Math.random();
+  held = false;
+  call?: CreatureId;
+  protected age = 0;
+  protected leaving = -1; // 0..1 once it's on its way out
+  protected leaveTime = 0.8;
+  protected life = rand(24, 36);
+  private poked = 9;
+  private swell = 0;
+
+  constructor(x: number, y: number, s: number, note: NoteEvent) {
+    this.x = x;
+    this.y = y;
+    this.s = s;
+    this.note = note;
+    this.ci = note.colorIndex;
+  }
+
+  abstract draw(ctx: Ctx, env: Env): void;
+
+  update(dt: number, _env: Env) {
+    this.age += dt;
+    this.poked += dt;
+    this.swell = approach(this.swell, this.held ? 1 : 0, 7, dt);
+    if (this.held) this.age = Math.min(this.age, this.life - 2);
+    if (this.age > this.life) this.retire();
+    if (this.leaving >= 0) {
+      this.leaving += dt / this.leaveTime;
+      if (this.leaving >= 1) this.dead = true;
+    }
+  }
+
+  retire() {
+    if (this.leaving < 0 && !this.held) this.leaving = 0;
+  }
+
+  get gone() {
+    return this.leaving >= 0;
+  }
+
+  poke() {
+    this.poked = 0;
+    this.age = Math.min(this.age, this.life - 8);
+  }
+
+  /** Where a finger should land, if not the middle of it. */
+  protected middle(_env: Env) {
+    return { x: this.x, y: this.y };
+  }
+
+  hit(x: number, y: number, env: Env) {
+    if (this.gone) return false;
+    const m = this.middle(env);
+    return Math.hypot(x - m.x, y - m.y) < Math.max(24, this.s * 1.15);
+  }
+
+  /** The scene changed size: `ky` maps an old height to its new one. */
+  relayout(kx: number, ky: (y: number) => number, ks: number) {
+    this.x *= kx;
+    this.y = ky(this.y);
+    this.s *= ks;
+  }
+
+  /** How open its mouth is. */
+  protected mouth(env: Env) {
+    return Math.max(env.sing[this.ci], this.swell * (0.78 + 0.22 * Math.sin(env.t * 11)), this.poked < 0.5 ? 1 - this.poked * 2 : 0);
+  }
+
+  protected face(env: Env) {
+    return { blink: blink(env.t, this.seed), mouth: this.mouth(env), sleep: this.mouth(env) > 0.2 ? 0 : env.sleep };
+  }
+
+  /** Squash and stretch: jelly when poked, a little bigger while it's singing. */
+  protected jelly(ctx: Ctx, amount = 1) {
+    const j = this.poked < 1.2 ? Math.exp(-this.poked * 4.5) * Math.cos(this.poked * 21) * 0.26 * amount : 0;
+    const k = 1 + this.swell * 0.14;
+    ctx.scale((1 + j) * k, (1 - j) * k);
+  }
+}
+
 export abstract class WorldScene {
   entities: Entity[] = [];
+  /** The special event crossing the scene, if there is one. */
+  protected parade: Entity[] = [];
   protected w = 0;
   protected h = 0;
   protected maxEntities = 28;
@@ -59,12 +157,45 @@ export abstract class WorldScene {
   /** Create something for a note; return where it appeared, for sparkles. */
   abstract spawn(e: NoteEvent, env: Env): { x: number; y: number };
   ambient(_what: string, _env: Env): void {}
-  /** Where the hero's mouth is, for floating notes when it sings. */
-  abstract heroPoint(env: Env): { x: number; y: number };
+  /** Where the hero is: its middle, how big it is, and where its mouth is. */
+  abstract hero(env: Env): { x: number; y: number; r: number; mx: number; my: number };
+  /** Would something this size, standing here, get in the hero's way? */
+  protected crowds(x: number, s: number, env: Env) {
+    const h = this.hero(env);
+    return Math.abs(x - h.x) < h.r * 0.85 + s * 0.7;
+  }
+  /** Scenery that does something when it's tapped. */
+  protected thing(_x: number, _y: number, _env: Env): Touched | null {
+    return null;
+  }
+  /** Something special: a rainbow, a whale, a train. */
+  abstract magic(env: Env): void;
+
+  touch(x: number, y: number, env: Env): Touched | null {
+    for (let i = this.entities.length - 1; i >= 0; i--) {
+      const e = this.entities[i];
+      if (e instanceof Creature && !e.dead && e.hit(x, y, env)) {
+        e.poke();
+        return { kind: 'creature', who: e };
+      }
+    }
+    const h = this.hero(env);
+    if (Math.hypot(x - h.x, y - h.y) < h.r) return { kind: 'hero' };
+    return this.thing(x, y, env);
+  }
+
+  relayout(was: { w: number; top: number; vis: number; u: number }, env: Env) {
+    const ky = (y: number) => env.top + ((y - was.top) * env.vis) / was.vis;
+    for (const e of this.entities) if (e instanceof Creature) e.relayout(env.w / was.w, ky, env.u / was.u);
+  }
+
+  hold(id: number, on: boolean) {
+    for (const e of this.entities) if (e instanceof Creature && e.note.id === id) e.held = on;
+  }
 
   add(e: Entity) {
     this.entities.push(e);
-    const live = this.entities.filter((x) => !x.dead);
+    const live = this.entities.filter((x) => !x.dead && !(x instanceof Creature && (x.gone || x.held)));
     if (live.length > this.maxEntities) {
       const victim = live.find((x) => x.retire);
       victim?.retire?.();
@@ -74,6 +205,8 @@ export abstract class WorldScene {
   update(dt: number, env: Env) {
     for (const e of this.entities) e.update(dt, env);
     this.entities = this.entities.filter((e) => !e.dead);
+    for (const e of this.parade) e.update(dt, env);
+    this.parade = this.parade.filter((e) => !e.dead);
   }
 
   draw(ctx: Ctx, env: Env) {
@@ -84,14 +217,55 @@ export abstract class WorldScene {
       ctx.save();
       ctx.transform(1, 0, -k, 1, k * env.floor, 0);
     }
-    for (const e of this.entities) e.draw(ctx, env);
+    this.drawEntities(ctx, env);
     if (Math.abs(k) > 0.001) ctx.restore();
     this.drawFront(ctx, env);
+  }
+
+  protected drawEntities(ctx: Ctx, env: Env) {
+    for (const e of this.parade) e.draw(ctx, env);
+    for (const e of this.entities) e.draw(ctx, env);
+  }
+
+  /** Night falls over the scene as it dozes off. */
+  protected dim(ctx: Ctx, env: Env, rgb: string, amount: number) {
+    if (env.sleep < 0.01) return;
+    ctx.fillStyle = `rgba(${rgb},${env.sleep * amount})`;
+    ctx.fillRect(0, 0, env.w, env.h);
   }
 
   /** Map a 0..1 pitch to an x position with comfortable margins. */
   px(x: number) {
     return this.w * (0.08 + x * 0.84);
+  }
+}
+
+/** Something that travels the whole width of the scene once, then is gone. */
+export class Crossing implements Entity {
+  dead = false;
+  age = 0;
+  private secs: number;
+  private reach: number;
+  private paintIt: (ctx: Ctx, env: Env, x: number, age: number, dir: number) => void;
+  private dir: number;
+
+  /** `reach` is how much of it sticks out behind its front, so it clears the edge. */
+  constructor(secs: number, reach: number, dir: number, paintIt: Crossing['paintIt']) {
+    this.secs = secs;
+    this.reach = reach;
+    this.dir = dir;
+    this.paintIt = paintIt;
+  }
+
+  update(dt: number) {
+    this.age += dt;
+    if (this.age > this.secs) this.dead = true;
+  }
+
+  draw(ctx: Ctx, env: Env) {
+    const p = this.age / this.secs;
+    const from = this.dir > 0 ? -this.reach * 0.2 : env.w + this.reach * 0.2;
+    this.paintIt(ctx, env, from + this.dir * p * (env.w + this.reach * 1.4), this.age, this.dir);
   }
 }
 
