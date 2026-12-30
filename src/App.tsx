@@ -186,7 +186,7 @@ export default function App() {
       pad: (i, v) => conductor.pad(i, v),
       knob: (i, v) => conductor.knob(i, v),
       bend: (a) => conductor.bend(a),
-      modWheel: (v) => conductor.modWheel(v),
+      modWheel: (dir, v) => conductor.modWheel(dir, v),
       status: setMidi,
     }).then((s) => (stopMidi = s));
     const stopKeys = startKeyboard({
