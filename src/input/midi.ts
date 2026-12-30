@@ -11,7 +11,7 @@ export interface MidiHandlers {
   pad(index: number, velocity: number): void;
   knob(index: number, value: number): void;
   bend(amount: number): void; // -1..1
-  modWheel(amount: number): void; // 0..1
+  modWheel(dir: 'up' | 'down', amount: number): void; // 0..1
   status(s: MidiStatus): void;
 }
 
@@ -62,7 +62,7 @@ export async function startMidi(h: MidiHandlers): Promise<() => void> {
       if (knob >= 0) h.knob(knob, d2 / 127);
       else if (pad >= 0) {
         if (d2 > 0 && prev === 0) h.pad(pad, d2 / 127);
-      } else if (d1 === 1 || d1 === 2) h.modWheel(d2 / 127); // joystick up/down (MPK mk3 sends CC2 for down)
+      } else if (d1 === 1 || d1 === 2) h.modWheel(d1 === 1 ? 'up' : 'down', d2 / 127); // MPK joystick: CC1 up, CC2 down
       else if (d1 >= 3 && d1 <= 8) h.knob(d1 - 1, d2 / 127); // older MPK minis put knobs on CC1-8
     } else if (type === 0xc0) {
       if (offerToLearn('pc', d1, ch)) return;

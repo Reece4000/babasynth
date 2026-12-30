@@ -23,7 +23,7 @@ export interface Env {
   anySing: number;
   wobble: number;
   hero: number; // the world's hero is singing (answers, mic)
-  lean: number; // joystick up: wind
+  lean: number; // joystick sideways: wind, -1..1
   fx: Fx;
 }
 

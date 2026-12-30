@@ -30,6 +30,9 @@ type Events = {
   noteoff: string;
   world: WorldId;
   knob: { i: number; v: number };
+  pad: number;
+  /** A real joystick moved: x -1..1, y -1..1 with down positive, as on screen. */
+  stick: { x: number; y: number };
   sleep: boolean;
   voice: boolean;
   recording: boolean;
@@ -62,7 +65,8 @@ export class Conductor {
   private heroBusyUntil = 0;
   private askingMic = false;
   private joyX = 0; // pitch bend, -1..1
-  private joyY = 0; // mod wheel (and CC2 on some MPKs), 0..1
+  private joyUp = 0; // mod wheel, 0..1
+  private joyDown = 0; // CC2 on the MPK's stick, 0..1
   /** Knob positions, 0..1. Sparkle, space and echo are remembered settings. */
   knobs: number[];
 
@@ -311,6 +315,7 @@ export class Conductor {
     const w = WORLDS[this.worldId];
     playCreature(this.engine.ctx, this.engine.creatureOut(), CREATURES[i % 8], w.root, w.scale);
     this.stage?.visitor(i);
+    this.emit('pad', i);
     this.atmos.bump(vel * 0.6);
     this.wake();
   }
@@ -490,32 +495,40 @@ export class Conductor {
   /**
    * The joystick is one control. The MPK's stick sends pitch bend and mod wheel
    * together on any diagonal, so rather than two effects fighting, how far it's
-   * pushed (in any direction) sets one wiggle-and-whoosh amount. Sideways pushes
-   * choose which way the world leans.
+   * pushed (in any direction) sets one wiggle-and-whoosh amount. Only the
+   * sideways part leans the world, so straight up or down blows neither way.
    */
   bend(a: number) {
     this.joyX = a;
     this.applyJoystick();
+    this.emitStick();
   }
 
-  modWheel(v: number) {
-    this.joyY = v;
+  /** Up and down arrive separately, so a late zero from one can't cancel the other. */
+  modWheel(dir: 'up' | 'down', v: number) {
+    if (dir === 'up') this.joyUp = v;
+    else this.joyDown = v;
     this.applyJoystick();
+    this.emitStick();
+  }
+
+  private emitStick() {
+    this.emit('stick', { x: this.joyX, y: this.joyDown - this.joyUp });
   }
 
   /** On-screen stick: x -1..1, y -1..1 (any direction counts). */
   joystick(x: number, y: number) {
     this.joyX = x;
-    this.joyY = Math.abs(y);
+    this.joyUp = Math.max(0, -y);
+    this.joyDown = Math.max(0, y);
     this.applyJoystick();
   }
 
   private applyJoystick() {
-    const amt = Math.min(1, Math.max(Math.abs(this.joyX), this.joyY));
-    const dir = Math.abs(this.joyX) > 0.05 ? Math.sign(this.joyX) : 1;
+    const amt = Math.min(1, Math.max(Math.abs(this.joyX), this.joyUp, this.joyDown));
     this.engine.setWobble(amt);
     this.engine.setWhoosh(amt * 0.7);
-    this.stage?.setState({ wobble: amt, lean: amt * dir });
+    this.stage?.setState({ wobble: amt, lean: this.joyX });
   }
 
   update(p: Partial<Settings>) {

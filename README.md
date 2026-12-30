@@ -31,7 +31,7 @@ It rearranges itself to fit (`src/ui/layout.ts`):
 | --- | --- |
 | Keys (on screen or MIDI) | One scale note per key, so every key is different and none are wrong. The 25 keys span about five octaves; the on-screen octave buttons shift by one. |
 | Pads (MIDI notes 36–43 on channel 10, or on screen) | Animal friends visit: chicken, duck, cow, bird, frog, bubbles, boing, owl. |
-| Joystick | One control: push any way to wiggle and whoosh (vibrato, the sound opens up, the world wiggles and leans in the wind). Pitch bend and mod wheel are treated the same, because the MPK's stick sends both. |
+| Joystick | One control: push any way to wiggle and whoosh (vibrato, the sound opens up, the world wiggles, and leans in the wind when you push sideways). Pitch bend, CC 1 and CC 2 all sound the same, because the MPK's stick sends all three: sideways, up and down. The on-screen stick follows a real one. |
 | Hold a key | The note's creature opens its mouth and sings until you let go. |
 | Tap something in the scene | A creature plays its note again with its own call. The hero sings the world's tune. Lots of the scenery does something: clouds rain, the barn opens, houses switch their lights off. |
 | Tap / drag an empty part of the scene | Plays a new note there: left is low, right is high. |

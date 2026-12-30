@@ -43,18 +43,20 @@ const useFlash = () => {
   return [on, flash] as const;
 };
 
+/** Keep the stick inside its round well. */
+const inWell = (x: number, y: number) => {
+  const m = Math.max(1, Math.hypot(x, y));
+  return { x: x / m, y: y / m };
+};
+
 function Joystick({ conductor }: { conductor: Conductor | null }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ x: 0, y: 0, held: false });
+  // Follow a real joystick, unless a finger has hold of this one.
+  useEffect(() => conductor?.on('stick', ({ x, y }) => setPos((p) => (p.held ? p : { ...inWell(x, y), held: false }))), [conductor]);
   const move = (e: React.PointerEvent) => {
     const r = ref.current!.getBoundingClientRect();
-    let x = ((e.clientX - r.left) / r.width) * 2 - 1;
-    let y = ((e.clientY - r.top) / r.height) * 2 - 1;
-    const m = Math.hypot(x, y);
-    if (m > 1) {
-      x /= m;
-      y /= m;
-    }
+    const { x, y } = inWell(((e.clientX - r.left) / r.width) * 2 - 1, ((e.clientY - r.top) / r.height) * 2 - 1);
     setPos({ x, y, held: true });
     conductor?.joystick(x, y);
   };
@@ -182,6 +184,7 @@ export function MiniKeys({ conductor, mode, voiceOn, recording, onVoice }: Props
         });
         flashKnob(i, 500);
       }),
+      conductor.on('pad', (i) => flashPad(i, 280)),
     ];
     return () => offs.forEach((o) => o());
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -274,7 +277,6 @@ export function MiniKeys({ conductor, mode, voiceOn, recording, onVoice }: Props
                 onPointerDown={(e) => {
                   e.preventDefault();
                   conductor?.pad(i);
-                  flashPad(i, 280);
                 }}
                 aria-label={PADS[i]}
               >
